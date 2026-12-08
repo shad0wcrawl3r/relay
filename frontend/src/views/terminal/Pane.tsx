@@ -131,7 +131,7 @@ export function Pane({ node, focused, zoomed, detached }: { node: PaneNode; focu
       return sock;
     };
 
-    const send = (data: string | Uint8Array) => {
+    const send = (data: string | Uint8Array<ArrayBuffer>) => {
       if (ws?.readyState === WebSocket.OPEN) ws.send(typeof data === "string" ? enc.encode(data) : data);
     };
 
