@@ -91,16 +91,42 @@ func (s *PlaneService) poll(ctx context.Context) {
 	}
 }
 
+// sync runs the board pass and returns its snapshot as soon as it lands;
+// the detail pass (module/cycle membership, comment counts) carries on in
+// the background and sends a second snapshot. syncMu is held across both,
+// so the next sync waits for it.
 func (s *PlaneService) sync(ctx context.Context, force bool) plane.Snapshot {
+	board := make(chan plane.Snapshot, 1)
 	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
-	snap, err := s.client.Sync(ctx, force)
-	if err != nil {
-		planeLog.Warn("sync failed", "error", err)
-	} else {
-		planeLog.Debug("synced", "forced", force)
-	}
-	s.plan.refresh(ctx)
+	go func() {
+		defer s.syncMu.Unlock()
+		start := time.Now()
+		snap, err := s.client.Sync(ctx, force)
+		if err != nil {
+			planeLog.Warn("sync failed", "error", err)
+		} else {
+			planeLog.Debug("board synced", "forced", force, "took", time.Since(start).Round(time.Millisecond))
+		}
+		s.plan.refresh(ctx)
+		board <- s.publish(snap)
+		if err != nil {
+			return
+		}
+		// The caller may be gone (a SyncNow call); finish the pass anyway.
+		ctx := context.WithoutCancel(ctx)
+		start = time.Now()
+		if _, err := s.client.Enrich(ctx, force); err != nil {
+			planeLog.Warn("loading modules, cycles and comments failed", "error", err)
+			return
+		}
+		planeLog.Debug("details synced", "took", time.Since(start).Round(time.Millisecond))
+		s.publish(s.client.Last())
+	}()
+	return <-board
+}
+
+// publish sends a snapshot to every view, as the UI may see it.
+func (s *PlaneService) publish(snap plane.Snapshot) plane.Snapshot {
 	snap = s.present(snap)
 	if s.app != nil {
 		s.app.Event.Emit("plane:snapshot", snap)

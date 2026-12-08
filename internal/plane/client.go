@@ -235,6 +235,7 @@ type rawItem struct {
 	ArchivedAt      string     `json:"archived_at"`
 	Module          ref        `json:"module"`
 	Cycle           ref        `json:"cycle"`
+	CycleID         ref        `json:"cycle_id"`
 	ModuleIDs       []ref      `json:"module_ids"`
 	CreatedByDetail *rawMember `json:"created_by_detail"`
 }
