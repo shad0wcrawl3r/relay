@@ -95,11 +95,14 @@ jobs:
           esac
           ls -la dist
 
+      # The release job copies these into the GitHub release, so they're only
+      # kept long enough to try a PR build. Each run stores about 45 MB.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/*
           if-no-files-found: error
+          retention-days: 7
 
   # A v* tag becomes a published pre-release with every platform's build
   # attached. Running copies of Relay see it at their next update check.
