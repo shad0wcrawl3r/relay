@@ -5,14 +5,14 @@ go 1.26.11
 require (
 	github.com/aymanbagabas/go-pty v0.2.3
 	github.com/charmbracelet/x/ansi v0.12.0
-	github.com/charmbracelet/x/vt v0.1.0
-	github.com/coder/websocket v1.8.15
+	github.com/charmbracelet/x/vt v0.1.2
+	github.com/coder/websocket v1.8.16
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/spf13/viper v1.21.0
 	github.com/wailsapp/wails/v3 v3.1.0
 	github.com/zalando/go-keyring v0.2.8
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 )
