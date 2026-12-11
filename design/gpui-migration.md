@@ -33,6 +33,31 @@ A probe on gpui-kit, a third-party component library, showed its markdown
 editor would cover the Dev.to editor. We chose not to depend on it (§3).
 Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
 
+### Step 1 progress (2026-12-11)
+
+- **`relay-core` runs.** Build it with `go build -tags core`; see `core.go`,
+  `internal/rpc` and `host.go`.
+  - The UI starts it with a socketpair on fd 3.
+  - Requests, replies and events are newline-delimited JSON. Service methods
+    are called by name, as with the Wails bindings.
+  - The handshake (`Core.Methods`) answers in about 100 ms and lists 140
+    methods.
+  - Plugins keep gRPC as `plugins.md` specifies. The UI link is first-party
+    and ships with the core, so it doesn't need a versioned protocol.
+- **The spike's Plane view is live.**
+  - Items come from `PlaneService.Snapshot` and update from `plane:snapshot`
+    events.
+  - Opening an item calls `Detail`, and its description is drawn natively.
+  - Checklist ticks go through `SetTask`.
+  - Without `relay-core` the view falls back to the fixture.
+- **Problem: opening an item during the first sync is slow.** `Detail` took
+  37 s in one test.
+  - The launch sync uses up Plane's per-minute API allowance, so `Detail`
+    waits out the 429 retries.
+  - The Wails app has the same problem.
+  - Fix before step 4: give user-initiated calls priority over the
+    background sync, or pace the sync.
+
 ## 3. UI toolkit: plain GPUI, our own components
 
 Decided 2026-12-11. Relay uses crates.io `gpui` only, with no third-party

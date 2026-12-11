@@ -1,8 +1,11 @@
-//! Spike: Relay on GPUI. Two views behind a sidebar: a terminal and a Plane
-//! work item whose description HTML is drawn natively. No Go, no network:
-//! the item is a fixture.
+//! Spike: Relay on GPUI. Two views behind a sidebar: a terminal, and Plane
+//! items loaded through relay-core (Relay's Go backend, started as a child
+//! process) with their description HTML drawn natively. Without relay-core
+//! the Plane view shows a fixture.
 
+mod core;
 mod html;
+mod plane;
 mod terminal;
 mod timing;
 
@@ -13,6 +16,7 @@ use gpui::{
 use gpui_platform::application;
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
 use terminal::TerminalView;
 
 actions!(relay, [Quit, CloseWindow]);
@@ -53,8 +57,21 @@ struct Relay {
     tab: Tab,
     terminal: Option<Entity<TerminalView>>,
     terminal_error: Option<String>,
-    item: Vec<html::Block>,
     quit: QuitGuard,
+    plane: PlaneView,
+}
+
+/// The Plane tab: items from relay-core, or the fixture without it.
+struct PlaneView {
+    core: Option<Arc<core::Core>>,
+    core_error: Option<String>,
+    snapshot: plane::Snapshot,
+    rows: Vec<plane::Row>,
+    selected: Option<plane::Row>,
+    /// The open item's description; the fixture when there's no core.
+    blocks: Vec<html::Block>,
+    loading: bool,
+    error: Option<String>,
 }
 
 /// ⌘Q quits only when held for a second or pressed twice, so a stray tap
@@ -105,7 +122,122 @@ impl Relay {
             Ok("item") => Tab::Item,
             _ => Tab::Terminal,
         };
-        Self { tab, terminal, terminal_error, item: html::parse(SAMPLE_ITEM_HTML), quit: QuitGuard::default() }
+        let plane = match core::Core::start() {
+            Ok((core, events)) => {
+                Self::watch(core.clone(), events, cx);
+                PlaneView {
+                    core: Some(core),
+                    core_error: None,
+                    snapshot: Default::default(),
+                    rows: vec![],
+                    selected: None,
+                    blocks: vec![],
+                    loading: true,
+                    error: None,
+                }
+            }
+            Err(e) => PlaneView {
+                core: None,
+                core_error: Some(format!("{e:#}")),
+                snapshot: Default::default(),
+                rows: vec![],
+                selected: None,
+                blocks: html::parse(SAMPLE_ITEM_HTML),
+                loading: false,
+                error: None,
+            },
+        };
+        Self { tab, terminal, terminal_error, quit: QuitGuard::default(), plane }
+    }
+
+    /// Loads the snapshot, then follows "plane:snapshot" events.
+    fn watch(core: Arc<core::Core>, events: async_channel::Receiver<core::Event>, cx: &mut Context<Self>) {
+        let first = core.get::<plane::Snapshot>("PlaneService.Snapshot", vec![]);
+        cx.spawn(async move |this, cx| {
+            let snap = first.await;
+            crate::timing::mark("plane snapshot");
+            let ok = this.update(cx, |this, cx| {
+                match snap {
+                    Ok(s) => this.set_snapshot(s),
+                    Err(e) => this.plane.error = Some(format!("{e:#}")),
+                }
+                this.plane.loading = false;
+                cx.notify();
+            });
+            if ok.is_err() {
+                return;
+            }
+            while let Ok(ev) = events.recv().await {
+                let snap = match ev.name.as_str() {
+                    "plane:snapshot" => serde_json::from_value::<plane::Snapshot>(ev.data).ok(),
+                    _ => None,
+                };
+                let Some(snap) = snap else { continue };
+                if this.update(cx, |this, cx| {
+                    this.set_snapshot(snap);
+                    cx.notify();
+                })
+                .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn set_snapshot(&mut self, snap: plane::Snapshot) {
+        self.plane.rows = snap.rows();
+        self.plane.snapshot = snap;
+    }
+
+    fn open(&mut self, row: plane::Row, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let detail = core.get::<plane::Detail>(
+            "PlaneService.Detail",
+            vec![row.item.project_id.clone().into(), row.item.id.clone().into()],
+        );
+        self.plane.selected = Some(row);
+        self.plane.blocks.clear();
+        self.plane.loading = true;
+        self.plane.error = None;
+        cx.spawn(async move |this, cx| {
+            let detail = detail.await;
+            this.update(cx, |this, cx| {
+                this.plane.loading = false;
+                match detail {
+                    Ok(d) => this.plane.blocks = html::parse(&d.description_html),
+                    Err(e) => this.plane.error = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Ticks a checklist item. Go re-reads the description from Plane and
+    /// flips only that item, as in the Wails app; on failure the box goes back.
+    fn toggle(&mut self, index: usize, checked: bool, cx: &mut Context<Self>) {
+        html::set_task(&mut self.plane.blocks, index, checked);
+        cx.notify();
+        let (Some(core), Some(row)) = (self.plane.core.clone(), self.plane.selected.clone()) else { return };
+        let call = core.call(
+            "PlaneService.SetTask",
+            vec![row.item.project_id.into(), row.item.id.into(), index.into(), checked.into()],
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = call.await {
+                this.update(cx, |this, cx| {
+                    html::set_task(&mut this.plane.blocks, index, !checked);
+                    this.plane.error = Some(format!("Couldn't update the checklist: {e:#}"));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn nav(&self, tab: Tab, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
@@ -129,11 +261,72 @@ impl Relay {
     }
 
     fn item_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let done = count(&self.item, true);
-        let total = count(&self.item, false);
-        div()
+        let p = &self.plane;
+        let list = div()
+            .id("items")
+            .w(px(320.))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(rgb(0x27272a))
+            .py(px(6.))
+            .when_some(p.core_error.as_ref(), |d, e| {
+                d.child(div().p(px(12.)).text_color(rgb(0xf87171)).text_size(px(12.)).child(format!(
+                    "relay-core isn't running, so this is sample data. Build it with\n`go build -tags core -o native/target/debug/relay-core .`\n\n{e}"
+                )))
+            })
+            .when(p.core.is_some() && p.rows.is_empty(), |d| {
+                let msg = if p.loading {
+                    "Loading…".to_string()
+                } else if !p.snapshot.connected {
+                    "Plane isn't connected. Connect it in the Relay app first.".to_string()
+                } else {
+                    "No items.".to_string()
+                };
+                d.child(div().p(px(12.)).text_color(rgb(0x71717a)).child(msg))
+            })
+            .children(p.rows.iter().enumerate().map(|(i, row)| {
+                let active = p.selected.as_ref().is_some_and(|s| s.item.id == row.item.id);
+                let open = row.clone();
+                div()
+                    .id(("row", i))
+                    .px(px(12.))
+                    .py(px(7.))
+                    .mx(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(rgb(0x27272a)))
+                    .when(!active, |d| d.hover(|d| d.bg(rgb(0x18181b))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open(open.clone(), cx)))
+                    .flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(plane::color(&row.state.color))))
+                    .child(div().flex_none().w(px(76.)).text_color(rgb(0x71717a)).text_size(px(12.)).child(row.item.key.clone()))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(0xe4e4e7)).child(row.item.name.clone()))
+            }));
+
+        let header = match &p.selected {
+            Some(row) => {
+                let done = count(&p.blocks, true);
+                let total = count(&p.blocks, false);
+                let mut h = format!("{} · {}", row.item.key, row.state.name);
+                if total > 0 {
+                    h += &format!(" · checklist {done}/{total}");
+                }
+                if p.snapshot.cached {
+                    h += " · cached, read-only until the first sync";
+                }
+                Some((h, row.item.name.clone()))
+            }
+            None if p.core.is_none() => Some(("Sample item (no relay-core)".into(), String::new())),
+            None => None,
+        };
+        let detail = div()
             .id("item")
-            .size_full()
+            .flex_1()
+            .h_full()
             .overflow_y_scroll()
             .p(px(28.))
             .text_color(rgb(html::TEXT_COLOR))
@@ -145,13 +338,22 @@ impl Relay {
                     .flex()
                     .flex_col()
                     .gap(px(14.))
-                    .child(div().text_color(rgb(0x71717a)).text_size(px(12.)).child(format!("RELAY-212 · In Progress · checklist {done}/{total}")))
-                    .child(html::render(&self.item, "desc", cx, |this: &mut Relay, index, value, _, cx| {
-                        // In the app this calls PlaneService.SetTask(project, item, index, value).
-                        html::set_task(&mut this.item, index, value);
-                        cx.notify();
+                    .when_some(header, |d, (meta, title)| {
+                        d.child(div().text_color(rgb(0x71717a)).text_size(px(12.)).child(meta))
+                            .when(!title.is_empty(), |d| {
+                                d.child(div().text_size(px(20.)).line_height(px(28.)).text_color(rgb(0xfafafa)).child(title))
+                            })
+                    })
+                    .when_some(p.error.as_ref(), |d, e| d.child(div().text_color(rgb(0xf87171)).child(e.clone())))
+                    .when(p.loading && p.selected.is_some(), |d| d.child(div().text_color(rgb(0x71717a)).child("Loading…")))
+                    .when(p.selected.is_none() && p.core.is_some(), |d| {
+                        d.child(div().text_color(rgb(0x71717a)).child("Pick an item."))
+                    })
+                    .child(html::render(&p.blocks, "desc", cx, |this: &mut Relay, index, value, _, cx| {
+                        this.toggle(index, value, cx);
                     })),
-            )
+            );
+        div().flex().size_full().child(list).child(detail)
     }
 }
 
@@ -225,7 +427,7 @@ impl Render for Relay {
                     .border_color(rgb(0x27272a))
                     .child(div().px(px(10.)).pb(px(8.)).text_color(rgb(0x71717a)).text_size(px(11.)).child("RELAY · GPUI SPIKE"))
                     .child(self.nav(Tab::Terminal, term_label, cx))
-                    .child(self.nav(Tab::Item, "Plane item".into(), cx)),
+                    .child(self.nav(Tab::Item, "Plane".into(), cx)),
             )
             .child(div().flex_1().h_full().overflow_hidden().child(main))
             .when(self.quit.hint_visible(Instant::now()), |d| {
