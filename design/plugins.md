@@ -24,6 +24,10 @@ if a security test in §8 fails.
 - **Transport is gRPC over a Unix socket file, never TCP.**
   - Sockets live in a per-launch directory under the app dir.
   - The directory is `0700` and each socket is `0600`.
+  - Windows ignores those mode bits: a socket file takes its access list
+    from its directory. There the directory is created with a protected
+    DACL granting only the user and SYSTEM (`internal/sockdir`), and its
+    sockets inherit it.
   - Sockets are removed on quit and on the next launch after a crash.
   - Windows uses AF_UNIX (Windows 10 1803 and later). go-plugin defaults
     to TCP there, so it needs a custom listener.
@@ -169,7 +173,7 @@ what happened through the bridge.
 
 | ID | Setup | Action | Expected |
 |---|---|---|---|
-| PS-1 | Running core | Check the socket directory and files | Directory `0700`, sockets `0600`, owned by the user; on Windows the ACL is limited to the user |
+| PS-1 | Running core | Check the socket directory and files | Directory `0700`, sockets `0600`, owned by the user; on Windows the directory's DACL is protected and the socket's grants only the user and SYSTEM (`TestSocketDACL` runs this in Windows CI) |
 | PS-2 | Another local user | Connect to a plugin socket | Denied by the OS |
 | PS-3 | Same user, a process that isn't the core | Connect to a plugin socket and send RPCs | Handshake fails without the per-launch handshake secret |
 | PS-4 | Plugin speaks a different SDK protocol version | Launch | Refused with a clear error; the core keeps running |
