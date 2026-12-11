@@ -1,8 +1,13 @@
 # Relay on GPUI: migration plan
 
-Status: **draft**, 2026-12-11. The move itself is decided (Wails3 → GPUI, fully
-native, Windows third-class). This file is the plan, and §7 lists the questions
-still open.
+Status: 2026-12-11. These are decided:
+
+- Wails3 → GPUI, fully native.
+- Windows is third-class.
+- Plain GPUI with Relay's own components (§3).
+- The Go core runs as a process for now, with a single language later (§4).
+
+§7 lists what is still open.
 
 ## 1. Why
 
@@ -24,31 +29,44 @@ still open.
 | Plane item | Plane's TipTap HTML is drawn natively: headings, marks, links (http/https only), mentions, nested lists, checklists with clickable boxes, code, quotes, image placeholders. |
 | App behaviour | Standard title bar. ⌘Q needs a 1 s hold or a second press. ⌘W closes the window. |
 
-`native/kit-probe/` runs gpui-kit (§3): a markdown editor with tree-sitter
-highlighting, line numbers and folding, plus a live preview. It covers the
-Dev.to editor. The kit's HTML view drops Plane's checklists and styles
-`javascript:` links as links, so Plane descriptions keep Relay's own renderer
-(`native/src/html.rs`).
+A probe on gpui-kit, a third-party component library, showed its markdown
+editor would cover the Dev.to editor. We chose not to depend on it (§3).
+Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
 
-## 3. UI toolkit: gpui-kit
+## 3. UI toolkit: plain GPUI, our own components
 
-Plain GPUI has no text input, list, table, dialog or menu components; Zed's
-editor isn't published. **gpui-kit** (`gpui-component`, Longbridge, Apache-2.0)
-supplies them:
+Decided 2026-12-11. Relay uses crates.io `gpui` only, with no third-party
+component kit. We are then not tied to another project's pinned GPUI snapshot.
 
-- the components are modelled on shadcn, which Relay uses today;
-- a code editor with tree-sitter;
-- Markdown rendering;
-- virtual lists and tables;
-- dock and resizable panels, dialogs, popovers, command palette, notifications;
-- themes.
+GPUI already provides:
 
-**Cost:** it pins its own GPUI snapshot (`gpui-pre =0.3.16`), not crates.io
-`gpui 0.3.0`. The app moves to that snapshot, and GPUI upgrades follow the
-kit's release pace.
+- layout and styling;
+- text shaping;
+- `uniform_list` and `list` (virtualised);
+- `anchored` and `deferred` (popovers and menus);
+- focus, actions and key bindings;
+- drag and drop.
 
-**Recommendation:** adopt it. The alternative is writing an editor, a table, a
-virtual list and every overlay ourselves.
+Relay writes its own small kit in `native/src/ui/`, styled with the
+`design/README.md` tokens:
+
+- button, checkbox, switch, badge, tooltip;
+- single-line text input;
+- select and menu;
+- dialog;
+- toast;
+- command palette;
+- resizable split.
+
+**The large piece is the markdown editor (step 5).** It needs:
+
+- a rope buffer;
+- selections and undo;
+- IME;
+- soft wrap;
+- tree-sitter highlighting.
+
+It gets its own step and tests.
 
 ## 4. Architecture: Go stays, as a core process
 
@@ -61,7 +79,9 @@ virtual list and every overlay ourselves.
 └────────────────────────────────────────────┘
 ```
 
-Recommended: **keep the Go backend and run it as a child process.** The UI
+Decided 2026-12-11: **keep the Go backend for now, as a child process.** The
+long-term goal is one language, so Go is ported to Rust later, package by
+package, behind the same RPC surface. The UI
 talks to it over the same transport `design/plugins.md` already fixes for
 plugins: gRPC over a 0600 Unix socket in a 0700 per-launch directory. The
 reasons:
@@ -85,11 +105,10 @@ reasons:
   to the UI, which only parses and draws them (`alacritty_terminal`'s `Term`
   plus its vte parser, without its PTY event loop). A UI crash doesn't kill
   shells.
-- **Rewriting the backend in Rust can come later,** one package at a time,
-  behind the same RPC surface, or never.
-
-**Rejected:** porting the whole backend to Rust now. It doubles the migration
-and re-implements tested security logic. It gains only one fewer process.
+- **The Rust port of the backend comes after the UI migration,** one package
+  at a time behind the same RPC surface, so the UI never notices.
+  - Porting everything now would double the migration and re-implement
+    tested security logic in one go.
 
 **Risk:** a separate `relay-core` binary has a different identity, so the
 keychain may ask once to let it read the items the Wails build created. Test
@@ -122,7 +141,7 @@ Wails app stays the release until step 6.
      live sync.
    - Checklists through `SetTask`, as today.
 5. **Editor and Dev.to.**
-   - The editor uses the kit's tree-sitter markdown, with a preview.
+   - Relay's own markdown editor (§3), with a preview.
    - Front matter.
    - Placeholders block publishing.
    - Insights.
@@ -158,12 +177,9 @@ Wails app stays the release until step 6.
 
 ## 7. Open questions
 
-1. **Backend shape.** Go core process (recommended, §4), or port to Rust?
-2. **gpui-kit.** Adopt it, and with it the pinned `gpui-pre` snapshot (§3)?
-3. **Full plugin views.** Options:
+1. **Full plugin views.** Options:
    - a plugin process draws through a declarative view tree the core renders;
-   - gpui-kit's `gpui-shell` (scripted panels, capability-granted);
    - no full plugin views in v1.
-4. **macOS signing.** Builds are unsigned today. Gatekeeper's "Open Anyway"
+2. **macOS signing.** Builds are unsigned today. Gatekeeper's "Open Anyway"
    still exists on macOS, so nothing changes, unless signing should come
    with the new app.
