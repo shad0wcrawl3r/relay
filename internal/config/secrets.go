@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"sync"
 
 	"github.com/shad0wcrawl3r/relay/internal/keychain"
 )
@@ -46,13 +47,33 @@ func LoadSecrets() {
 	defer writeMu.Unlock()
 	next := *GetConfig()
 	scrub := false
-	for _, s := range secrets {
+	// Each read can be a process spawn (macOS) or a D-Bus round trip, and
+	// this runs before the window opens: read them all at once.
+	type read struct {
+		value string
+		err   error
+	}
+	reads := make([]read, len(secrets))
+	var wg sync.WaitGroup
+	for i, s := range secrets {
+		if s.fromEnv() {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v, err := keychain.Get(keyringService, s.user)
+			reads[i] = read{v, err}
+		}()
+	}
+	wg.Wait()
+	for i, s := range secrets {
 		if s.fromEnv() {
 			continue
 		}
 		f := s.field(&next)
 		legacy := *f
-		stored, err := keychain.Get(keyringService, s.user)
+		stored, err := reads[i].value, reads[i].err
 		switch {
 		case err == nil:
 			*f = stored
