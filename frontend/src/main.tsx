@@ -9,12 +9,15 @@ import { TerminalProvider } from "@/lib/terminal";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DevMarker } from "@/components/DevMarker";
 import { ZoomKeys } from "@/lib/zoom";
+import { connectCore } from "@/lib/core-runtime";
 import "./index.css";
 
 // The setup guide is a second window on the same bundle (guide.go).
 const isGuide = new URLSearchParams(window.location.search).get("window") === "guide";
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+// Every Go call needs this window's Core token, and the page must hold it
+// before it creates any iframe (design/plugins.md §4).
+connectCore().then(() => ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ToastProvider>
       <ZoomKeys />
@@ -34,4 +37,4 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       </TooltipProvider>
     </ToastProvider>
   </React.StrictMode>,
-);
+));

@@ -62,6 +62,10 @@ Wails v3.0.0 and v3.1.0 let child frames call bound methods over HTTP at
 2. **The token is handed out once, to whoever asks first.** The main frame
    asks before any plugin iframe exists, so later requests are refused.
    It's kept only in memory: never in the DOM, storage or URLs.
+   Tokens are per window (the setup guide is a second window) and replaced
+   when a window loads a page, on a native event (`coreservice.go`). On
+   Windows that event comes only at the end of the load, so the page renews
+   its token once.
 3. **`Assets.Middleware` filters runtime calls.** It runs outside Wails' own
    handler for `/wails/runtime` (checked in the v3.1.0 source) and rejects
    requests with `Origin: null` or any origin other than the app's.

@@ -152,6 +152,25 @@ OAuth sign-in.
   A linked post isn't edited: Go adds the article link to later edits of it,
   as it does for any promotion.
 
+### Calls from the webview into Go
+
+**Threat:** a frame other than Relay's own page (later, a plugin's iframe)
+calls Go methods. Wails lets any frame in a window call bound methods.
+
+- Only `CoreService` is bound (`coreservice.go`). Every other service is
+  reached through `Core.Call(token, method, args)`, which runs nothing
+  without a token Go handed to a window.
+- Each window's token is random, kept in memory only (never the DOM, storage
+  or URLs), and handed out once per page load. Go replaces it on a native
+  page-load event, never on anything a page sends. Relay's page asks for it
+  before it renders, so before it could create any iframe.
+- The frontend keeps its generated bindings; Vite points their runtime
+  import at `src/lib/core-runtime.ts`, which adds the token.
+- **Known gap:** Windows reports only the end of a page load, so there a
+  token issued during the load is replaced once and the page renews it. A
+  frame able to ask in that moment could get it. No such frame exists until
+  plugins do (design/plugins.md §4, NM-3).
+
 ### The terminal
 
 **Threat:** a web page or another local user drives Relay's shell.
