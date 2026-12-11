@@ -1,7 +1,5 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App";
-import { Guide } from "@/views/guide/Guide";
 import { ToastProvider } from "@/components/Toaster";
 import { PlaneProvider } from "@/lib/store";
 import { IntegrationsProvider } from "@/lib/integrations";
@@ -11,8 +9,11 @@ import { DevMarker } from "@/components/DevMarker";
 import { ZoomKeys } from "@/lib/zoom";
 import "./index.css";
 
-// The setup guide is a second window on the same bundle (guide.go).
+// The setup guide is a second window on the same bundle (guide.go). Each
+// window loads only its own code.
 const isGuide = new URLSearchParams(window.location.search).get("window") === "guide";
+const App = lazy(() => import("./App"));
+const Guide = lazy(() => import("@/views/guide/Guide").then((m) => ({ default: m.Guide })));
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
@@ -22,13 +23,15 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <TooltipProvider>
         <PlaneProvider>
           <IntegrationsProvider>
-            {isGuide ? (
-              <Guide />
-            ) : (
-              <TerminalProvider>
-                <App />
-              </TerminalProvider>
-            )}
+            <Suspense fallback={null}>
+              {isGuide ? (
+                <Guide />
+              ) : (
+                <TerminalProvider>
+                  <App />
+                </TerminalProvider>
+              )}
+            </Suspense>
           </IntegrationsProvider>
         </PlaneProvider>
       </TooltipProvider>

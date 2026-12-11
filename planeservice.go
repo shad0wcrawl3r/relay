@@ -34,19 +34,28 @@ type PlaneService struct {
 	syncMu sync.Mutex
 	kick   chan struct{}
 
+	// cacheReady closes once the display cache is loaded (or found missing).
+	cacheReady chan struct{}
+
 	// plan is the Buffer planning board; set in main once Buffer exists.
 	plan *bufferPlan
 }
 
 func NewPlaneService() *PlaneService {
-	return &PlaneService{client: plane.New(), locks: plane.NewLocks(), kick: make(chan struct{}, 1)}
+	return &PlaneService{client: plane.New(), locks: plane.NewLocks(), kick: make(chan struct{}, 1), cacheReady: make(chan struct{})}
 }
 
 func (s *PlaneService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	s.app = application.Get()
 	// Show the last synced board right away; the first poll replaces it.
-	s.client.LoadCache()
-	go s.poll(ctx)
+	// Loading it (keychain, decrypt, parse) happens off the startup path so
+	// the window opens first; Snapshot waits for it, so the UI never sees an
+	// empty board in between.
+	go func() {
+		s.client.LoadCache()
+		close(s.cacheReady)
+		s.poll(ctx)
+	}()
 	go s.watchLocks(ctx)
 	return nil
 }
@@ -110,6 +119,9 @@ func (s *PlaneService) sync(ctx context.Context, force bool) plane.Snapshot {
 
 // Snapshot returns the last synced state without a network round trip.
 func (s *PlaneService) Snapshot() plane.Snapshot {
+	if s.cacheReady != nil {
+		<-s.cacheReady
+	}
 	snap := s.client.Last()
 	snap.Connected = s.client.Connected()
 	snap.Workspace = s.client.Workspace()

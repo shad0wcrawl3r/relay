@@ -47,7 +47,7 @@ func TestSnapshotReattach(t *testing.T) {
 	var got strings.Builder
 	waitFor(t, "live output", func() bool {
 		select {
-		case c := <-out:
+		case c := <-out.C:
 			got.Write(c)
 		default:
 		}
@@ -121,4 +121,47 @@ func TestServerRequiresToken(t *testing.T) {
 		}
 		got.Write(data)
 	}
+}
+
+// A client that falls behind by many small chunks (a busy prompt, a progress
+// bar) keeps its stream: only a large backlog in bytes drops it.
+func TestSlowClientKeptWithinBudget(t *testing.T) {
+	m := NewManager(100)
+	defer m.Close()
+	info, err := m.Create(Options{Shell: "/bin/sh", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := m.Get(info.ID)
+	_, out, detach := s.Attach()
+	defer detach()
+	s.Write([]byte("i=0; while [ $i -lt 1500 ]; do i=$((i+1)); echo line-$i; sleep 0; done; echo done-$((1000+1))\n"))
+	waitFor(t, "output finished", func() bool { return strings.Contains(string(snapOf(s)), "done-1001") })
+
+	var got strings.Builder
+	for {
+		select {
+		case c, ok := <-out.C:
+			if !ok {
+				t.Fatal("stream was dropped although the backlog was small")
+			}
+			out.Took(len(c))
+			got.Write(c)
+			continue
+		default:
+		}
+		break
+	}
+	if !strings.Contains(got.String(), "done-1001") {
+		t.Fatal("stream is missing output")
+	}
+	if p := out.pending.Load(); p != 0 {
+		t.Fatalf("pending = %d after draining, want 0", p)
+	}
+}
+
+func snapOf(s *Session) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshot()
 }

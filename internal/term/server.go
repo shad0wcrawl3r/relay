@@ -94,7 +94,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			conn.Close(websocket.StatusNormalClosure, "")
 			return
-		case chunk, ok := <-out:
+		case chunk, ok := <-out.C:
 			if !ok {
 				info := sess.Info()
 				reason := "detached"
@@ -104,15 +104,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 				conn.Close(websocket.StatusNormalClosure, reason)
 				return
 			}
+			out.Took(len(chunk))
 			batch := append([]byte(nil), chunk...)
 			timer := time.NewTimer(flushEvery)
 		collect:
 			for len(batch) < 256*1024 {
 				select {
-				case more, ok := <-out:
+				case more, ok := <-out.C:
 					if !ok {
 						break collect
 					}
+					out.Took(len(more))
 					batch = append(batch, more...)
 				case <-timer.C:
 					break collect

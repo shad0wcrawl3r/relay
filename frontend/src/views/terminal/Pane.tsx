@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Terminal as XTerm, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { Browser } from "@wailsio/runtime";
 import { X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
@@ -91,8 +92,10 @@ export function Pane({ node, focused, zoomed, detached }: { node: PaneNode; focu
     term.loadAddon(new WebLinksAddon((_e, uri) => void Browser.OpenURL(uri)));
 
     let sent = { cols: 0, rows: 0 };
+    // Before term.open there is nothing to measure: fitting then would send
+    // the default 80×24 to the shell.
     const sync = () => {
-      if (disposed || !el.offsetWidth || !el.offsetHeight) return;
+      if (disposed || !term.element || !el.offsetWidth || !el.offsetHeight) return;
       fit.fit();
       if (term.cols !== sent.cols || term.rows !== sent.rows) {
         sent = { cols: term.cols, rows: term.rows };
@@ -145,14 +148,37 @@ export function Pane({ node, focused, zoomed, detached }: { node: PaneNode; focu
     term.onBinary((d) => send(Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff)));
 
     const ro = new ResizeObserver(() => requestAnimationFrame(sync));
-    // Measure with the real font, or cell size (and so cols/rows) is wrong.
-    Promise.allSettled([document.fonts.load(`13px "JetBrains Mono Variable"`), document.fonts.load(`13px "Symbols Nerd Font Mono"`, "\ue0b0")]).finally(() => {
+    // Attach now: the snapshot is parsed into the buffer while the fonts
+    // load, and drawn once the terminal opens.
+    ws = connect();
+    // Measure with the real text font, or cell size (and so cols/rows) is
+    // wrong. The symbols font (1 MB) only fills in icons and doesn't change
+    // the cell, so the pane opens without it and redraws once it's in.
+    const symbols = document.fonts.load(`13px "Symbols Nerd Font Mono"`, "\ue0b0");
+    document.fonts.load(`13px "JetBrains Mono Variable"`).catch(() => {}).finally(() => {
       if (disposed) return;
       term.open(el);
+      // The GPU renderer: much faster than the DOM one for big snapshots and
+      // fast output. If the context is lost, xterm falls back to the DOM.
+      try {
+        const gl = new WebglAddon();
+        gl.onContextLoss(() => gl.dispose());
+        term.loadAddon(gl);
+      } catch {
+        // No WebGL2 here: the DOM renderer stays.
+      }
       term.textarea?.addEventListener("focus", () => latest.current.focusPane(latest.current.paneId));
       sync();
       ro.observe(el);
-      ws = connect();
+      symbols.then(
+        () => {
+          if (disposed) return;
+          // The GPU renderer caches glyphs: drop any drawn with a fallback.
+          term.clearTextureAtlas();
+          term.refresh(0, term.rows - 1);
+        },
+        () => {},
+      );
       register(node.id, { send, focus: () => term.focus() });
       if (focusedRef.current) term.focus();
     });

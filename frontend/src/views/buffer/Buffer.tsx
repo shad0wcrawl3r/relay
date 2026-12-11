@@ -1,3 +1,4 @@
+import { serviceName } from "@/lib/buffer";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { loadPref, savePref } from "@/lib/prefs";
@@ -39,16 +40,7 @@ const TABS: { id: TabId; label: string; statuses: BufferPostStatus[]; empty: str
   { id: "failed", label: "Failed", statuses: ["error"], empty: "No failed posts." },
 ];
 
-const SERVICE_NAMES: Record<string, string> = {
-  twitter: "X",
-  linkedin: "LinkedIn",
-  googlebusiness: "Google Business",
-  startPage: "Start Page",
-  tiktok: "TikTok",
-  youtube: "YouTube",
-  whatsapp: "WhatsApp",
-};
-export const serviceName = (s: string) => SERVICE_NAMES[s] ?? (s ? s[0].toUpperCase() + s.slice(1) : "");
+export { serviceName };
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
