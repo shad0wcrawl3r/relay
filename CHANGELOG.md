@@ -9,6 +9,8 @@ that heading to the new version.
 
 ## Unreleased
 
+- The terminal draws with the GPU and connects while its fonts load, so panes open faster and fast output scrolls smoothly.
+
 ## 0.1.4 — 2026-11-13
 
 - Buffer: Relay signs in with its new Buffer app; the old one was removed. If Buffer was connected, connect it again.
