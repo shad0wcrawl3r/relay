@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { loadPref, savePref } from "@/lib/prefs";
 import { usePlane } from "@/lib/store";
@@ -10,17 +10,22 @@ import { Capture } from "@/components/Capture";
 import { ItemDrawer } from "@/components/ItemDrawer";
 import { Attention } from "@/views/Attention";
 import { Board, type BoardHandle } from "@/views/Board";
-import { Editor } from "@/views/editor/Editor";
-import { Settings, type SettingsTab } from "@/views/Settings";
-import { Buffer, type BufferFocus } from "@/views/buffer/Buffer";
-import { Terminal } from "@/views/terminal/Terminal";
-import { Timeline } from "@/views/timeline/Timeline";
-import { QuickTerminal } from "@/views/terminal/QuickTerminal";
+import type { SettingsTab } from "@/views/Settings";
+import type { BufferFocus } from "@/views/buffer/Buffer";
 import { UpdateNotifier } from "@/components/Updates";
 import { FailedPostNotifier } from "@/components/FailedPosts";
 import { WhatsNewDialog } from "@/components/Changelog";
 import { ShortcutSheet } from "@/components/ShortcutSheet";
 import { GO_KEYS } from "@/lib/shortcuts";
+
+// Views past the board load on first use, so launch parses only what the
+// first screen needs (xterm, marked and the editor stay out of it).
+const Editor = lazy(() => import("@/views/editor/Editor").then((m) => ({ default: m.Editor })));
+const Settings = lazy(() => import("@/views/Settings").then((m) => ({ default: m.Settings })));
+const Buffer = lazy(() => import("@/views/buffer/Buffer").then((m) => ({ default: m.Buffer })));
+const Terminal = lazy(() => import("@/views/terminal/Terminal").then((m) => ({ default: m.Terminal })));
+const Timeline = lazy(() => import("@/views/timeline/Timeline").then((m) => ({ default: m.Timeline })));
+const QuickTerminal = lazy(() => import("@/views/terminal/QuickTerminal").then((m) => ({ default: m.QuickTerminal })));
 
 export type Route = { name: "attention" } | { name: "project"; projectId: string } | { name: "editor"; postId?: string; shipLog?: string[] } | { name: "buffer"; focus?: BufferFocus } | { name: "timeline"; day?: string } | { name: "terminal" } | { name: "settings"; tab?: SettingsTab };
 
@@ -214,6 +219,7 @@ export default function App() {
           )}
         </div>
       )}
+      <Suspense fallback={<div className="flex-1" />}>
       {route.name === "editor" && (
         <Editor
           key={route.postId ?? ""}
@@ -235,6 +241,7 @@ export default function App() {
       )}
       {route.name === "terminal" && <Terminal />}
       {route.name === "settings" && <Settings route={route} />}
+      </Suspense>
 
       {drawer && drawerProject && (
         <ItemDrawer
@@ -251,13 +258,15 @@ export default function App() {
         />
       )}
       {quick && route.name !== "terminal" && (
-        <QuickTerminal
-          key={route.name === "editor" ? "posts" : "home"}
-          kind={route.name === "editor" ? "posts" : "home"}
-          left={rail ? 56 : 220}
-          onClose={() => setQuick(false)}
-          onOpenInTerminal={() => go({ name: "terminal" })}
-        />
+        <Suspense fallback={null}>
+          <QuickTerminal
+            key={route.name === "editor" ? "posts" : "home"}
+            kind={route.name === "editor" ? "posts" : "home"}
+            left={rail ? 56 : 220}
+            onClose={() => setQuick(false)}
+            onOpenInTerminal={() => go({ name: "terminal" })}
+          />
+        </Suspense>
       )}
       <UpdateNotifier />
       <FailedPostNotifier goBuffer={(focus) => go({ name: "buffer", focus })} />

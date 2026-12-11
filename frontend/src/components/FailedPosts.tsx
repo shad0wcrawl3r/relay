@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Events } from "@wailsio/runtime";
 import type { FailedPost } from "@/lib/api";
 import { useToast } from "@/components/Toaster";
-import { serviceName } from "@/views/buffer/Buffer";
+import { serviceName } from "@/lib/buffer";
 import type { BufferFocus } from "@/views/buffer/Buffer";
 
 /**
