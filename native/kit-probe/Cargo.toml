@@ -1,0 +1,13 @@
+[package]
+name = "relay-kit-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui-kit = { version = "0.13.0", features = ["tree-sitter-markdown", "tree-sitter-markdown-inline"] }
+# No full Xcode here: compile Metal shaders at launch.
+gpui-pre-platform = { version = "=0.3.16", features = ["runtime_shaders", "font-kit"] }
+
+[profile.dev.package."*"]
+opt-level = 2
