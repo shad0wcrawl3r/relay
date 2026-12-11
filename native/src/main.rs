@@ -6,12 +6,14 @@ mod html;
 mod terminal;
 
 use gpui::{
-    App, Bounds, Context, Entity, Focusable, SharedString, TitlebarOptions, Window, WindowBounds,
+    App, Bounds, KeyBinding, Menu, MenuItem, actions, Context, Entity, Focusable, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, point, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
 use terminal::TerminalView;
+
+actions!(relay, [Quit, CloseWindow]);
 
 pub const SIDEBAR_WIDTH: f32 = 200.0;
 
@@ -136,6 +138,7 @@ impl Render for Relay {
             Tab::Item => div().size_full().child(self.item_view(cx)),
         };
         div()
+            .on_action(|_: &CloseWindow, window: &mut Window, _: &mut App| window.remove_window())
             .flex()
             .size_full()
             .bg(rgb(0x09090b))
@@ -187,6 +190,18 @@ fn main() {
         cx.text_system()
             .add_fonts(vec![std::borrow::Cow::Borrowed(terminal::SYMBOLS_FONT)])
             .expect("load symbols font");
+        // ⌘Q and ⌘W are ordinary key bindings in GPUI; without them (and the
+        // app menu) the keys do nothing.
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+        ]);
+        cx.set_menus(vec![Menu {
+            name: "Relay".into(),
+            items: vec![MenuItem::action("Quit Relay", Quit)],
+            disabled: false,
+        }]);
         #[cfg(target_os = "macos")]
         register_with_core_text(terminal::SYMBOLS_FONT);
         let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
