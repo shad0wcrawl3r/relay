@@ -151,8 +151,11 @@ export function Pane({ node, focused, zoomed, detached }: { node: PaneNode; focu
     // Attach now: the snapshot is parsed into the buffer while the fonts
     // load, and drawn once the terminal opens.
     ws = connect();
-    // Measure with the real font, or cell size (and so cols/rows) is wrong.
-    Promise.allSettled([document.fonts.load(`13px "JetBrains Mono Variable"`), document.fonts.load(`13px "Symbols Nerd Font Mono"`, "\ue0b0")]).finally(() => {
+    // Measure with the real text font, or cell size (and so cols/rows) is
+    // wrong. The symbols font (1 MB) only fills in icons and doesn't change
+    // the cell, so the pane opens without it and redraws once it's in.
+    const symbols = document.fonts.load(`13px "Symbols Nerd Font Mono"`, "\ue0b0");
+    document.fonts.load(`13px "JetBrains Mono Variable"`).catch(() => {}).finally(() => {
       if (disposed) return;
       term.open(el);
       // The GPU renderer: much faster than the DOM one for big snapshots and
@@ -167,6 +170,15 @@ export function Pane({ node, focused, zoomed, detached }: { node: PaneNode; focu
       term.textarea?.addEventListener("focus", () => latest.current.focusPane(latest.current.paneId));
       sync();
       ro.observe(el);
+      symbols.then(
+        () => {
+          if (disposed) return;
+          // The GPU renderer caches glyphs: drop any drawn with a fallback.
+          term.clearTextureAtlas();
+          term.refresh(0, term.rows - 1);
+        },
+        () => {},
+      );
       register(node.id, { send, focus: () => term.focus() });
       if (focusedRef.current) term.focus();
     });

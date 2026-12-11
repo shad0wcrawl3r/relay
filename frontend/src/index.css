@@ -6,10 +6,11 @@
 
 /* Nerd Font icons (powerline, git, OS glyphs) for terminal prompts. Used only
    as a fallback after the text font, so it never changes ordinary text.
-   Symbols-only build from ryanoasis/nerd-fonts v3.5.1 (MIT, see LICENSE). */
+   Symbols-only build from ryanoasis/nerd-fonts v3.5.1 (MIT, see LICENSE),
+   repacked as WOFF2 with every glyph kept (fonttools, --unicodes='*'). */
 @font-face {
   font-family: "Symbols Nerd Font Mono";
-  src: url("./assets/fonts/SymbolsNerdFontMono-Regular.ttf") format("truetype");
+  src: url("./assets/fonts/SymbolsNerdFontMono-Regular.woff2") format("woff2");
   font-display: block;
 }
 
