@@ -3,6 +3,7 @@
 
 import * as AIService from "./aiservice.js";
 import * as BufferService from "./bufferservice.js";
+import * as CoreService from "./coreservice.js";
 import * as GuideService from "./guideservice.js";
 import * as LogService from "./logservice.js";
 import * as PlaneService from "./planeservice.js";
@@ -14,6 +15,7 @@ import * as UpdateService from "./updateservice.js";
 export {
     AIService,
     BufferService,
+    CoreService,
     GuideService,
     LogService,
     PlaneService,

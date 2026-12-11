@@ -77,6 +77,25 @@ func main() {
 	guide := &GuideService{}
 	settingsSvc := &SettingsService{plane: planeSvc, posts: postSvc, buffer: bufferSvc}
 
+	// Only Core is bound to the frontend; it runs these services' methods
+	// for callers holding a per-launch token (coreservice.go).
+	services := []application.Service{
+		application.NewService(planeSvc),
+		application.NewService(postSvc),
+		application.NewService(bufferSvc),
+		application.NewService(aiSvc),
+		application.NewService(&ShipLogService{plane: planeSvc, posts: postSvc, ai: aiSvc}),
+		application.NewService(&LogService{}),
+		application.NewService(settingsSvc),
+		application.NewService(NewTerminalService()),
+		application.NewService(guide),
+		application.NewService(NewUpdateService()),
+	}
+	core, err := NewCoreService(services)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	// Closing the window hides Relay to the tray; only Quit ends it (and
 	// with it the terminal sessions).
 	// Set once the window exists; a second launch brings it forward.
@@ -85,18 +104,7 @@ func main() {
 	app := application.New(application.Options{
 		Name:        "Relay",
 		Description: "Plane kanban, Dev.to writing and terminal workbench",
-		Services: []application.Service{
-			application.NewService(planeSvc),
-			application.NewService(postSvc),
-			application.NewService(bufferSvc),
-			application.NewService(aiSvc),
-			application.NewService(&ShipLogService{plane: planeSvc, posts: postSvc, ai: aiSvc}),
-			application.NewService(&LogService{}),
-			application.NewService(settingsSvc),
-			application.NewService(NewTerminalService()),
-			application.NewService(guide),
-			application.NewService(NewUpdateService()),
-		},
+		Services:    append([]application.Service{application.NewService(core)}, Lifecycle(services)...),
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
@@ -124,6 +132,9 @@ func main() {
 			return true
 		},
 	})
+
+	// Every window, the setup guide's included, gets a Core token.
+	app.Window.OnCreate(core.watch)
 
 	// The designs assume 1280–1440 wide; 1100 is the narrowest the board and
 	// editor still lay out cleanly.
