@@ -66,7 +66,7 @@ func (s *BufferService) ServiceStartup(ctx context.Context, _ application.Servic
 				continue
 			}
 			if len(found.New) > 0 {
-				application.Get().Event.Emit("buffer:failed", found)
+				emit("buffer:failed", found)
 			}
 		}
 	}()

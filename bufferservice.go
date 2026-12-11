@@ -10,7 +10,6 @@ import (
 	"github.com/shad0wcrawl3r/relay/internal/buffer"
 	"github.com/shad0wcrawl3r/relay/internal/config"
 	"github.com/shad0wcrawl3r/relay/internal/posts"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // BufferService exposes the Buffer sign-in and posting to the frontend. Tokens
@@ -85,11 +84,10 @@ func (s *BufferService) Status(ctx context.Context) BufferStatus {
 
 func (s *BufferService) Connect(ctx context.Context) (BufferStatus, error) {
 	err := s.client.Connect(ctx, func(u string) {
-		app := application.Get()
 		// Also to the frontend, so the user can copy the link into another
 		// browser or profile than the default one.
-		app.Event.Emit("buffer:signin", u)
-		_ = app.Browser.OpenURL(u)
+		emit("buffer:signin", u)
+		_ = appHost.OpenURL(u)
 	})
 	if err != nil {
 		return BufferStatus{}, err

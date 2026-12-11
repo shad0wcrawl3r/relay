@@ -1,3 +1,5 @@
+//go:build !core
+
 package main
 
 import (
@@ -7,8 +9,6 @@ import (
 	"runtime"
 	"sync/atomic"
 
-	"github.com/shad0wcrawl3r/relay/internal/buffer"
-	"github.com/shad0wcrawl3r/relay/internal/config"
 	"github.com/shad0wcrawl3r/relay/internal/logs"
 	"github.com/shad0wcrawl3r/relay/internal/plane"
 	"github.com/shad0wcrawl3r/relay/internal/term"
@@ -57,25 +57,8 @@ func main() {
 	if clearDataCommand(os.Args[1:]) {
 		return
 	}
-	// Before anything reads a secret; also moves old ones out of config.toml.
-	config.LoadSecrets()
-	cfg := config.GetConfig()
-	logs.Configure(cfg.Logs.Enabled, cfg.Logs.Levels)
-	logs.For("app").Notice("started", "os", runtime.GOOS)
-
-	planeSvc := NewPlaneService()
-	postSvc, err := NewPostService()
-	if err != nil {
-		log.Fatal(err)
-	}
-	if !releaseBuild {
-		buffer.UseAccount(buffer.DevKeychainAccount)
-	}
-	bufferSvc := NewBufferService(postSvc, planeSvc)
-	aiSvc := NewAIService(postSvc)
-	planeSvc.plan = newBufferPlan(bufferSvc.client)
-	guide := &GuideService{}
-	settingsSvc := &SettingsService{plane: planeSvc, posts: postSvc, buffer: bufferSvc}
+	svc := newServices()
+	guide := svc.guide
 
 	// Closing the window hides Relay to the tray; only Quit ends it (and
 	// with it the terminal sessions).
@@ -86,16 +69,16 @@ func main() {
 		Name:        "Relay",
 		Description: "Plane kanban, Dev.to writing and terminal workbench",
 		Services: []application.Service{
-			application.NewService(planeSvc),
-			application.NewService(postSvc),
-			application.NewService(bufferSvc),
-			application.NewService(aiSvc),
-			application.NewService(&ShipLogService{plane: planeSvc, posts: postSvc, ai: aiSvc}),
-			application.NewService(&LogService{}),
-			application.NewService(settingsSvc),
-			application.NewService(NewTerminalService()),
-			application.NewService(guide),
-			application.NewService(NewUpdateService()),
+			application.NewService(svc.plane),
+			application.NewService(svc.posts),
+			application.NewService(svc.buffer),
+			application.NewService(svc.ai),
+			application.NewService(svc.shipLog),
+			application.NewService(svc.logs),
+			application.NewService(svc.settings),
+			application.NewService(svc.term),
+			application.NewService(svc.guide),
+			application.NewService(svc.update),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

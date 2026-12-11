@@ -99,7 +99,7 @@ func (s *UpdateService) ServiceStartup(ctx context.Context, _ application.Servic
 			return // logged in Check; a launch check fails quietly
 		}
 		if info.Available {
-			application.Get().Event.Emit("update:available", info)
+			emit("update:available", info)
 		}
 	}()
 	return nil

@@ -49,9 +49,7 @@ func (s *TerminalService) ServiceStartup(ctx context.Context, _ application.Serv
 	}
 	s.srv = srv
 	s.m.OnChange = func() {
-		if app := application.Get(); app != nil {
-			app.Event.Emit("term:sessions", s.m.List())
-		}
+		emit("term:sessions", s.m.List())
 	}
 	go s.m.Run(ctx)
 	return nil

@@ -13,7 +13,6 @@ import (
 	"github.com/shad0wcrawl3r/relay/internal/logs"
 	"github.com/shad0wcrawl3r/relay/internal/plane"
 	"github.com/shad0wcrawl3r/relay/internal/term"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // SettingsService reads and writes settings: config.toml, and the keychain for
@@ -43,9 +42,7 @@ func currentIntegrations(b *BufferService) Integrations {
 // integrationsChanged tells the frontend to move integrations between the
 // sidebar's main sections and "Other integrations".
 func integrationsChanged(b *BufferService) {
-	if app := application.Get(); app != nil {
-		app.Event.Emit("integrations:changed", currentIntegrations(b))
-	}
+	emit("integrations:changed", currentIntegrations(b))
 }
 
 type Settings struct {

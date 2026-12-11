@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/shad0wcrawl3r/relay/internal/logs"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // Self-update: download the new release's file for this platform, check it
@@ -226,9 +225,7 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	p.done += int64(n)
 	if time.Since(p.sent) > 200*time.Millisecond || (p.total > 0 && p.done >= p.total) {
 		p.sent = time.Now()
-		if app := application.Get(); app != nil {
-			app.Event.Emit("update:progress", UpdateProgress{Done: p.done, Total: p.total})
-		}
+		emit("update:progress", UpdateProgress{Done: p.done, Total: p.total})
 	}
 	return n, err
 }

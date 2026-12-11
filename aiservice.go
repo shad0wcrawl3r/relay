@@ -11,7 +11,6 @@ import (
 	"github.com/shad0wcrawl3r/relay/internal/ai"
 	"github.com/shad0wcrawl3r/relay/internal/config"
 	"github.com/shad0wcrawl3r/relay/internal/logs"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // AIService connects a model provider. Keys go to the keychain and never come
@@ -277,9 +276,7 @@ func (s *AIService) Preload() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		emit := func(state string) {
-			if app := application.Get(); app != nil {
-				app.Event.Emit("ai:preload", AIPreload{State: state, Label: label})
-			}
+			emit("ai:preload", AIPreload{State: state, Label: label})
 		}
 		emit("loading")
 		if err := s.client.Preload(ctx, c.AI.Provider, c.AI.Model); err != nil {

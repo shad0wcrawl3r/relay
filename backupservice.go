@@ -18,7 +18,6 @@ import (
 	"github.com/shad0wcrawl3r/relay/internal/config"
 	"github.com/shad0wcrawl3r/relay/internal/keychain"
 	"github.com/shad0wcrawl3r/relay/internal/term"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // Settings export and import: config.toml's settings plus the keychain's API
@@ -175,18 +174,13 @@ func (s *SettingsService) RevealExport(path string) error {
 	if filepath.Ext(path) != backupExt {
 		return errors.New("not a settings export")
 	}
-	return application.Get().Env.OpenFileManager(path, true)
+	return appHost.OpenFileManager(path)
 }
 
 // ChooseSettingsFile asks for an export to import. Empty when cancelled.
 func (s *SettingsService) ChooseSettingsFile() (string, error) {
 	dir, _ := downloadsDir()
-	return application.Get().Dialog.OpenFile().
-		SetTitle("Import Relay settings").
-		CanChooseFiles(true).
-		SetDirectory(dir).
-		AddFilter("Relay settings", "*"+backupExt).
-		PromptForSingleSelection()
+	return appHost.ChooseFile(FileChoice{Title: "Import Relay settings", Dir: dir, FilterName: "Relay settings", Pattern: "*" + backupExt})
 }
 
 // ImportSettings opens an export with its passphrase and replaces this

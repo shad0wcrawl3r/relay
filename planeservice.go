@@ -28,7 +28,6 @@ var (
 // configured interval and pushes each snapshot as a "plane:snapshot" event.
 type PlaneService struct {
 	client *plane.Client
-	app    *application.App
 	locks  *plane.Locks
 
 	syncMu sync.Mutex
@@ -43,7 +42,6 @@ func NewPlaneService() *PlaneService {
 }
 
 func (s *PlaneService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
-	s.app = application.Get()
 	// Show the last synced board right away; the first poll replaces it.
 	s.client.LoadCache()
 	go s.poll(ctx)
@@ -70,9 +68,7 @@ func (s *PlaneService) watchLocks(ctx context.Context) {
 }
 
 func (s *PlaneService) emit() {
-	if s.app != nil {
-		s.app.Event.Emit("plane:snapshot", s.Snapshot())
-	}
+	emit("plane:snapshot", s.Snapshot())
 }
 
 func (s *PlaneService) poll(ctx context.Context) {
@@ -102,9 +98,7 @@ func (s *PlaneService) sync(ctx context.Context, force bool) plane.Snapshot {
 	}
 	s.plan.refresh(ctx)
 	snap = s.present(snap)
-	if s.app != nil {
-		s.app.Event.Emit("plane:snapshot", snap)
-	}
+	emit("plane:snapshot", snap)
 	return snap
 }
 
@@ -216,7 +210,7 @@ func (s *PlaneService) SyncNow(ctx context.Context) plane.Snapshot {
 }
 
 func (s *PlaneService) Connect(ctx context.Context) error {
-	err := s.client.Connect(ctx, func(u string) { _ = s.app.Browser.OpenURL(u) })
+	err := s.client.Connect(ctx, func(u string) { _ = appHost.OpenURL(u) })
 	if err != nil {
 		planeLog.Warn("connect failed", "error", err)
 		return err
@@ -224,20 +218,16 @@ func (s *PlaneService) Connect(ctx context.Context) error {
 	planeLog.Notice("connected")
 	// Tell every view now: the first full sync can take a while, and a view
 	// reloaded during sign-in (dev server) no longer holds this call.
-	if s.app != nil {
-		snap := s.Snapshot()
-		snap.Syncing = true
-		s.app.Event.Emit("plane:snapshot", snap)
-	}
+	snap := s.Snapshot()
+	snap.Syncing = true
+	emit("plane:snapshot", snap)
 	go s.sync(context.Background(), true)
 	return nil
 }
 
 func (s *PlaneService) Disconnect() error {
 	err := s.client.Disconnect()
-	if s.app != nil {
-		s.app.Event.Emit("plane:snapshot", s.Snapshot())
-	}
+	emit("plane:snapshot", s.Snapshot())
 	return err
 }
 

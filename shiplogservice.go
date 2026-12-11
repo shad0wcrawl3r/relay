@@ -19,7 +19,6 @@ import (
 	"github.com/shad0wcrawl3r/relay/internal/logs"
 	"github.com/shad0wcrawl3r/relay/internal/plane"
 	"github.com/shad0wcrawl3r/relay/internal/posts"
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // Ship drafts a post about finished work: items moved to a completed state
@@ -208,11 +207,7 @@ func gitCommits(ctx context.Context, dir string, since, until time.Time) ([]Ship
 
 // ChooseRepo asks for a folder in a git repository.
 func (s *ShipLogService) ChooseRepo() (string, error) {
-	return application.Get().Dialog.OpenFile().
-		SetTitle("Choose a git repository").
-		CanChooseDirectories(true).
-		CanChooseFiles(false).
-		PromptForSingleSelection()
+	return appHost.ChooseFile(FileChoice{Title: "Choose a git repository", Dirs: true})
 }
 
 // ShipLogDraft is what the user kept from the material, plus their notes.
