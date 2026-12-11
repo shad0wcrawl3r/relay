@@ -14,9 +14,10 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla,
+    Bounds, canvas, fill, point, size,
+    App, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
     KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString,
-    FontFallbacks, StyledText, UnderlineStyle, Window, div, font, prelude::*, px, rgb,
+    FontFallbacks, TextAlign, TextRun, UnderlineStyle, Window, div, font, prelude::*, px, rgb,
 };
 
 pub const FONT_FAMILY: &str = "Menlo";
@@ -235,6 +236,10 @@ impl Render for TerminalView {
 
         let focused = self.focus.is_focused(window);
         let lines = self.lines(focused);
+        let base = gpui::Font {
+            fallbacks: Some(FontFallbacks::from_fonts(vec![SYMBOLS_FAMILY.into()])),
+            ..font(FONT_FAMILY)
+        };
 
         div()
             .id("terminal")
@@ -249,21 +254,59 @@ impl Render for TerminalView {
             .size_full()
             .p(px(PADDING))
             .bg(rgb(BG))
-            .text_color(rgb(FG))
-            .font(gpui::Font {
-                fallbacks: Some(FontFallbacks::from_fonts(vec![SYMBOLS_FAMILY.into()])),
-                ..font(FONT_FAMILY)
-            })
-            .text_size(px(FONT_SIZE))
-            .line_height(px(LINE_HEIGHT))
             .overflow_hidden()
-            .children(lines.into_iter().map(|(text, runs)| {
-                div()
-                    .h(px(LINE_HEIGHT))
-                    .whitespace_nowrap()
-                    .child(StyledText::new(text).with_highlights(runs))
-            }))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| paint_grid(bounds, &lines, &base, cell_width, window, cx),
+                )
+                .size_full(),
+            )
     }
+}
+
+/// Paint the grid: backgrounds, then each line shaped with every glyph forced
+/// to the cell width, so fallback-font icons and wide characters can't push
+/// the rest of the line off the grid.
+fn paint_grid(
+    bounds: Bounds<Pixels>,
+    lines: &[(String, Vec<Run>)],
+    base: &gpui::Font,
+    cell_width: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let line_height = px(LINE_HEIGHT);
+    for (row, (text, runs)) in lines.iter().enumerate() {
+        let y = bounds.origin.y + line_height * row as f32;
+        for run in runs {
+            if let Some(bg) = run.style.bg {
+                let x = bounds.origin.x + px(cell_width * run.cols.start as f32);
+                let w = px(cell_width * run.cols.len() as f32);
+                window.paint_quad(fill(Bounds::new(point(x, y), size(w, line_height)), hsla(bg)));
+            }
+        }
+        if text.trim_end().is_empty() {
+            continue;
+        }
+        let text_runs: Vec<TextRun> = runs.iter().map(|r| r.style.text_run(r.bytes.len(), base)).collect();
+        let shaped = window.text_system().shape_line(
+            SharedString::from(text.clone()),
+            px(FONT_SIZE),
+            &text_runs,
+            Some(px(cell_width)),
+        );
+        shaped
+            .paint(point(bounds.origin.x, y), line_height, TextAlign::Left, None, window, cx)
+            .ok();
+    }
+}
+
+/// A span of one screen line in a single style.
+struct Run {
+    bytes: Range<usize>,
+    cols: Range<usize>,
+    style: CellStyle,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -277,26 +320,32 @@ struct CellStyle {
 }
 
 impl CellStyle {
-    fn highlight(self) -> HighlightStyle {
-        HighlightStyle {
-            color: Some(hsla(self.fg)),
-            background_color: self.bg.map(hsla),
-            font_weight: self.bold.then_some(FontWeight::BOLD),
-            font_style: self.italic.then_some(FontStyle::Italic),
-            underline: self.underline.then(|| UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(hsla(self.fg)),
-                wavy: false,
-            }),
-            fade_out: self.dim.then_some(0.35),
-            ..Default::default()
+    fn text_run(self, len: usize, base: &gpui::Font) -> TextRun {
+        let mut color = hsla(self.fg);
+        if self.dim {
+            color.a *= 0.65;
+        }
+        TextRun {
+            len,
+            font: gpui::Font {
+                weight: if self.bold { FontWeight::BOLD } else { FontWeight::NORMAL },
+                style: if self.italic { FontStyle::Italic } else { FontStyle::Normal },
+                ..base.clone()
+            },
+            color,
+            // Backgrounds are painted per cell, not behind the glyph run.
+            background_color: None,
+            underline: self.underline.then(|| UnderlineStyle { thickness: px(1.0), color: Some(color), wavy: false }),
+            strikethrough: None,
         }
     }
 }
 
 impl TerminalView {
     /// The visible grid as text plus style runs, one entry per screen line.
-    fn lines(&self, focused: bool) -> Vec<(String, Vec<(Range<usize>, HighlightStyle)>)> {
+    /// Every cell is one char of the text (wide-char spacers as spaces), so a
+    /// run's columns are its char positions.
+    fn lines(&self, focused: bool) -> Vec<(String, Vec<Run>)> {
         let term = self.term.lock();
         let content = term.renderable_content();
         let colors = content.colors;
@@ -305,12 +354,10 @@ impl TerminalView {
         let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && offset == 0;
         let rows = term.screen_lines();
 
-        let mut out: Vec<(String, Vec<(Range<usize>, CellStyle)>)> = vec![(String::new(), Vec::new()); rows];
+        let mut out: Vec<(String, Vec<Run>)> = (0..rows).map(|_| (String::new(), Vec::new())).collect();
         for indexed in content.display_iter {
             let cell = indexed.cell;
-            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                continue;
-            }
+            let spacer = cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
             let row = (indexed.point.line.0 + offset) as usize;
             let Some((text, runs)) = out.get_mut(row) else { continue };
 
@@ -337,27 +384,21 @@ impl TerminalView {
                 dim: cell.flags.contains(Flags::DIM),
             };
 
+            let col = indexed.point.column.0;
             let start = text.len();
-            text.push(if cell.c == '\0' { ' ' } else { cell.c });
-            if let Some(extra) = cell.zerowidth() {
-                text.extend(extra);
-            }
+            // Combining marks would take a cell of their own under forced
+            // widths, so they're left out for now.
+            text.push(if spacer || cell.c == '\0' { ' ' } else { cell.c });
             let end = text.len();
             match runs.last_mut() {
-                Some((range, s)) if *s == style && range.end == start => range.end = end,
-                _ => runs.push((start..end, style)),
+                Some(r) if r.style == style && r.bytes.end == start && r.cols.end == col => {
+                    r.bytes.end = end;
+                    r.cols.end = col + 1;
+                }
+                _ => runs.push(Run { bytes: start..end, cols: col..col + 1, style }),
             }
         }
-        out.into_iter()
-            .map(|(text, runs)| {
-                let runs = runs
-                    .into_iter()
-                    .filter(|(_, s)| s.fg != FG || s.bg.is_some() || s.bold || s.italic || s.underline || s.dim)
-                    .map(|(r, s)| (r, s.highlight()))
-                    .collect();
-                (text, runs)
-            })
-            .collect()
+        out
     }
 }
 

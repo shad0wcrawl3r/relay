@@ -6,10 +6,11 @@ mod html;
 mod terminal;
 
 use gpui::{
-    App, Bounds, KeyBinding, Menu, MenuItem, actions, Context, Entity, Focusable, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, point, prelude::*, px, rgb, size,
+    App, Bounds, KeyBinding, KeyDownEvent, Menu, MenuItem, actions, Context, Entity, Focusable, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
+use std::time::{Duration, Instant};
 
 use terminal::TerminalView;
 
@@ -52,6 +53,44 @@ struct Relay {
     terminal: Option<Entity<TerminalView>>,
     terminal_error: Option<String>,
     item: Vec<html::Block>,
+    quit: QuitGuard,
+}
+
+/// ⌘Q quits only when held for a second or pressed twice, so a stray tap
+/// doesn't kill running shells. macOS doesn't reliably send key-up for ⌘
+/// combinations, so a hold is seen through key repeats instead.
+#[derive(Default)]
+struct QuitGuard {
+    /// When the current press began (the first, non-repeat key down).
+    pressed: Option<Instant>,
+    /// Hint shown until then.
+    hint_until: Option<Instant>,
+}
+
+const QUIT_HOLD: Duration = Duration::from_secs(1);
+const QUIT_AGAIN: Duration = Duration::from_millis(1000);
+const QUIT_HINT: Duration = Duration::from_millis(1500);
+
+impl QuitGuard {
+    /// Returns true when this key down should quit.
+    fn key_down(&mut self, held: bool, now: Instant) -> bool {
+        match (held, self.pressed) {
+            // Key repeat: quit once held long enough.
+            (true, Some(start)) => now.duration_since(start) >= QUIT_HOLD,
+            (true, None) => false,
+            // A fresh press soon after the last one.
+            (false, Some(start)) if now.duration_since(start) < QUIT_AGAIN => true,
+            (false, _) => {
+                self.pressed = Some(now);
+                self.hint_until = Some(now + QUIT_HINT);
+                false
+            }
+        }
+    }
+
+    fn hint_visible(&self, now: Instant) -> bool {
+        self.hint_until.is_some_and(|t| now < t)
+    }
 }
 
 impl Relay {
@@ -65,7 +104,7 @@ impl Relay {
             Ok("item") => Tab::Item,
             _ => Tab::Terminal,
         };
-        Self { tab, terminal, terminal_error, item: html::parse(SAMPLE_ITEM_HTML) }
+        Self { tab, terminal, terminal_error, item: html::parse(SAMPLE_ITEM_HTML), quit: QuitGuard::default() }
     }
 
     fn nav(&self, tab: Tab, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
@@ -127,6 +166,30 @@ fn count(blocks: &[html::Block], only_checked: bool) -> usize {
         .sum()
 }
 
+impl Relay {
+    fn quit_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        let m = ks.modifiers;
+        if ks.key != "q" || !m.platform || m.control || m.alt || m.shift {
+            return;
+        }
+        cx.stop_propagation();
+        if self.quit.key_down(event.is_held, Instant::now()) {
+            cx.quit();
+            return;
+        }
+        if !event.is_held {
+            cx.notify();
+            // Hide the hint when it expires.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(QUIT_HINT).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+    }
+}
+
 impl Render for Relay {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let term_label: SharedString = self.terminal.as_ref().map(|t| t.read(cx).title()).unwrap_or("Terminal".into());
@@ -139,6 +202,8 @@ impl Render for Relay {
         };
         div()
             .on_action(|_: &CloseWindow, window: &mut Window, _: &mut App| window.remove_window())
+            .capture_key_down(cx.listener(Self::quit_key))
+            .relative()
             .flex()
             .size_full()
             .bg(rgb(0x09090b))
@@ -149,7 +214,7 @@ impl Render for Relay {
                     .w(px(SIDEBAR_WIDTH))
                     .flex_none()
                     .h_full()
-                    .pt(px(44.)) // clear the traffic lights
+                    .pt(px(12.))
                     .px(px(8.))
                     .flex()
                     .flex_col()
@@ -161,6 +226,21 @@ impl Render for Relay {
                     .child(self.nav(Tab::Item, "Plane item".into(), cx)),
             )
             .child(div().flex_1().h_full().overflow_hidden().child(main))
+            .when(self.quit.hint_visible(Instant::now()), |d| {
+                d.child(
+                    div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
+                        div()
+                            .px(px(14.))
+                            .py(px(8.))
+                            .rounded(px(8.))
+                            .bg(rgb(0x27272a))
+                            .border_1()
+                            .border_color(rgb(0x3f3f46))
+                            .text_color(rgb(0xe4e4e7))
+                            .child("Hold ⌘Q or press it again to quit"),
+                    ),
+                )
+            })
     }
 }
 
@@ -190,13 +270,11 @@ fn main() {
         cx.text_system()
             .add_fonts(vec![std::borrow::Cow::Borrowed(terminal::SYMBOLS_FONT)])
             .expect("load symbols font");
-        // ⌘Q and ⌘W are ordinary key bindings in GPUI; without them (and the
-        // app menu) the keys do nothing.
+        // ⌘W is a key binding; ⌘Q is handled by Relay::quit_key (hold or
+        // press twice), so it is deliberately not bound: a binding would also
+        // become the menu item's key equivalent and quit on a single tap.
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-w", CloseWindow, None),
-        ]);
+        cx.bind_keys([KeyBinding::new("cmd-w", CloseWindow, None)]);
         cx.set_menus(vec![Menu {
             name: "Relay".into(),
             items: vec![MenuItem::action("Quit Relay", Quit)],
@@ -208,10 +286,11 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // A standard macOS title bar.
                 titlebar: Some(TitlebarOptions {
                     title: Some("Relay (GPUI spike)".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(14.))),
+                    appears_transparent: false,
+                    traffic_light_position: None,
                 }),
                 ..Default::default()
             },
@@ -222,4 +301,33 @@ fn main() {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quit_needs_hold_or_second_press() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+
+        // A single tap does nothing.
+        let mut g = QuitGuard::default();
+        assert!(!g.key_down(false, t0));
+        // Held: repeats before a second don't quit, after one do.
+        assert!(!g.key_down(true, ms(500)));
+        assert!(g.key_down(true, ms(1000)));
+
+        // Pressed twice within a second quits.
+        let mut g = QuitGuard::default();
+        assert!(!g.key_down(false, t0));
+        assert!(g.key_down(false, ms(400)));
+
+        // Two taps far apart don't.
+        let mut g = QuitGuard::default();
+        assert!(!g.key_down(false, t0));
+        assert!(!g.key_down(false, ms(3000)));
+        assert!(g.key_down(false, ms(3200)));
+    }
 }
