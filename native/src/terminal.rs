@@ -1,0 +1,457 @@
+//! A terminal pane: alacritty_terminal does the PTY, parsing and grid; GPUI
+//! draws the visible grid as one styled text run per line.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use alacritty_terminal::event::{Event as TermEvent, EventListener, Notify, OnResize, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, Notifier};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::tty;
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla,
+    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString,
+    StyledText, UnderlineStyle, Window, div, font, prelude::*, px, rgb,
+};
+
+pub const FONT_FAMILY: &str = "Menlo";
+const FONT_SIZE: f32 = 13.0;
+const LINE_HEIGHT: f32 = 19.0; // 13px × 1.45, as in the web build
+const PADDING: f32 = 10.0;
+
+/// Relay's terminal palette (design/README.md §4), indices 0–15.
+const ANSI: [u32; 16] = [
+    0x18181b, 0xf87171, 0x4ade80, 0xfbbf24, 0x60a5fa, 0xc4b5fd, 0x67e8f9, 0xd4d4d8, //
+    0x52525b, 0xfca5a5, 0x86efac, 0xfcd34d, 0x93c5fd, 0xddd6fe, 0xa5f3fc, 0xfafafa,
+];
+const FG: u32 = 0xe4e4e7;
+pub const BG: u32 = 0x0c0c0e;
+
+#[derive(Clone, Copy)]
+struct TermSize {
+    cols: usize,
+    lines: usize,
+}
+
+impl Dimensions for TermSize {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+#[derive(Clone)]
+struct Listener(async_channel::Sender<TermEvent>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: TermEvent) {
+        let _ = self.0.try_send(event);
+    }
+}
+
+pub struct TerminalView {
+    term: Arc<FairMutex<Term<Listener>>>,
+    notifier: Notifier,
+    size: TermSize,
+    focus: FocusHandle,
+    title: Option<String>,
+    exited: bool,
+    scroll_px: f32,
+}
+
+impl TerminalView {
+    /// Starts a shell and returns its pane.
+    pub fn spawn(window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Self>> {
+        let (tx, rx) = async_channel::unbounded();
+        let size = TermSize { cols: 80, lines: 24 };
+        let term = Term::new(Config::default(), &size, Listener(tx.clone()));
+        let term = Arc::new(FairMutex::new(term));
+
+        let mut opts = tty::Options::default();
+        opts.working_directory = std::env::var_os("HOME").map(Into::into);
+        opts.env.insert("TERM".into(), "xterm-256color".into());
+        opts.env.insert("COLORTERM".into(), "truecolor".into());
+        let pty = tty::new(&opts, window_size(size), 0)?;
+        let event_loop = EventLoop::new(term.clone(), Listener(tx), pty, false, false)?;
+        let notifier = Notifier(event_loop.channel());
+        event_loop.spawn();
+        Ok(cx.new(|cx| Self::attach(term, notifier, size, rx, window, cx)))
+    }
+
+    fn attach(
+        term: Arc<FairMutex<Term<Listener>>>,
+        notifier: Notifier,
+        size: TermSize,
+        rx: async_channel::Receiver<TermEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Terminal events arrive on the PTY thread; redraw on the UI thread,
+        // once per burst rather than once per event.
+        cx.spawn(async move |this, cx| {
+            while let Ok(first) = rx.recv().await {
+                let mut events = vec![first];
+                while let Ok(more) = rx.try_recv() {
+                    events.push(more);
+                }
+                let alive = this.update(cx, |view, cx| {
+                    for event in events {
+                        view.handle(event);
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self { term, notifier, size, focus, title: None, exited: false, scroll_px: 0.0 }
+    }
+
+    pub fn title(&self) -> SharedString {
+        match (&self.title, self.exited) {
+            (_, true) => "Terminal (exited)".into(),
+            (Some(t), _) => t.clone().into(),
+            (None, _) => "Terminal".into(),
+        }
+    }
+
+    fn handle(&mut self, event: TermEvent) {
+        match event {
+            TermEvent::PtyWrite(text) => self.notifier.notify(text.into_bytes()),
+            TermEvent::Title(t) => self.title = Some(t),
+            TermEvent::ResetTitle => self.title = None,
+            TermEvent::ChildExit(_) | TermEvent::Exit => self.exited = true,
+            TermEvent::TextAreaSizeRequest(format) => {
+                self.notifier.notify(format(window_size(self.size)).into_bytes())
+            }
+            _ => {}
+        }
+    }
+
+    fn write(&mut self, bytes: Vec<u8>) {
+        if self.exited {
+            return;
+        }
+        self.term.lock().scroll_display(Scroll::Bottom);
+        self.notifier.notify(bytes);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        if ks.modifiers.platform {
+            if ks.key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+                    let mut bytes = Vec::new();
+                    if bracketed {
+                        bytes.extend_from_slice(b"\x1b[200~");
+                    }
+                    bytes.extend(text.replace("\r\n", "\r").replace('\n', "\r").into_bytes());
+                    if bracketed {
+                        bytes.extend_from_slice(b"\x1b[201~");
+                    }
+                    self.write(bytes);
+                }
+            }
+            return;
+        }
+        let app_cursor = self.term.lock().mode().contains(TermMode::APP_CURSOR);
+        if let Some(bytes) = key_bytes(ks, app_cursor) {
+            cx.stop_propagation();
+            self.write(bytes);
+        }
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let dy = event.delta.pixel_delta(px(LINE_HEIGHT)).y;
+        self.scroll_px += f32::from(dy);
+        let lines = (self.scroll_px / LINE_HEIGHT).trunc() as i32;
+        if lines == 0 {
+            return;
+        }
+        self.scroll_px -= lines as f32 * LINE_HEIGHT;
+        let mut term = self.term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            // Full-screen programs scroll themselves: send arrow keys.
+            drop(term);
+            let key: &[u8] = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
+            self.notifier.notify(key.repeat(lines.unsigned_abs() as usize));
+        } else {
+            term.scroll_display(Scroll::Delta(lines));
+        }
+        cx.notify();
+    }
+
+    /// Fit the grid to the space the pane has.
+    fn fit(&mut self, width: Pixels, height: Pixels, cell_width: f32) {
+        let cols = ((f32::from(width) - 2.0 * PADDING) / cell_width).floor().max(2.0) as usize;
+        let lines = ((f32::from(height) - 2.0 * PADDING) / LINE_HEIGHT).floor().max(1.0) as usize;
+        if cols == self.size.cols && lines == self.size.lines {
+            return;
+        }
+        self.size = TermSize { cols, lines };
+        self.term.lock().resize(self.size);
+        let mut ws = window_size(self.size);
+        ws.cell_width = cell_width as u16;
+        self.notifier.on_resize(ws);
+    }
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let font_id = window.text_system().resolve_font(&font(FONT_FAMILY));
+        let cell_width = window
+            .text_system()
+            .advance(font_id, px(FONT_SIZE), 'm')
+            .map(|s| f32::from(s.width))
+            .unwrap_or(8.0);
+        // The spike's pane fills the window right of the sidebar.
+        let viewport = window.viewport_size();
+        self.fit(viewport.width - px(crate::SIDEBAR_WIDTH), viewport.height, cell_width);
+
+        let focused = self.focus.is_focused(window);
+        let lines = self.lines(focused);
+
+        div()
+            .id("terminal")
+            .track_focus(&self.focus)
+            .key_context("Terminal")
+            .on_key_down(cx.listener(Self::key_down))
+            .on_scroll(cx.listener(Self::scroll))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| this.focus.focus(window, cx)),
+            )
+            .size_full()
+            .p(px(PADDING))
+            .bg(rgb(BG))
+            .text_color(rgb(FG))
+            .font_family(FONT_FAMILY)
+            .text_size(px(FONT_SIZE))
+            .line_height(px(LINE_HEIGHT))
+            .overflow_hidden()
+            .children(lines.into_iter().map(|(text, runs)| {
+                div()
+                    .h(px(LINE_HEIGHT))
+                    .whitespace_nowrap()
+                    .child(StyledText::new(text).with_highlights(runs))
+            }))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct CellStyle {
+    fg: u32,
+    bg: Option<u32>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    dim: bool,
+}
+
+impl CellStyle {
+    fn highlight(self) -> HighlightStyle {
+        HighlightStyle {
+            color: Some(hsla(self.fg)),
+            background_color: self.bg.map(hsla),
+            font_weight: self.bold.then_some(FontWeight::BOLD),
+            font_style: self.italic.then_some(FontStyle::Italic),
+            underline: self.underline.then(|| UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(hsla(self.fg)),
+                wavy: false,
+            }),
+            fade_out: self.dim.then_some(0.35),
+            ..Default::default()
+        }
+    }
+}
+
+impl TerminalView {
+    /// The visible grid as text plus style runs, one entry per screen line.
+    fn lines(&self, focused: bool) -> Vec<(String, Vec<(Range<usize>, HighlightStyle)>)> {
+        let term = self.term.lock();
+        let content = term.renderable_content();
+        let colors = content.colors;
+        let offset = content.display_offset as i32;
+        let cursor = content.cursor.point;
+        let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR) && offset == 0;
+        let rows = term.screen_lines();
+
+        let mut out: Vec<(String, Vec<(Range<usize>, CellStyle)>)> = vec![(String::new(), Vec::new()); rows];
+        for indexed in content.display_iter {
+            let cell = indexed.cell;
+            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let row = (indexed.point.line.0 + offset) as usize;
+            let Some((text, runs)) = out.get_mut(row) else { continue };
+
+            let mut fg = resolve(cell.fg, colors);
+            let mut bg = match cell.bg {
+                Color::Named(NamedColor::Background) => None,
+                c => Some(resolve(c, colors)),
+            };
+            if cell.flags.contains(Flags::INVERSE) {
+                let b = bg.unwrap_or(BG);
+                bg = Some(fg);
+                fg = b;
+            }
+            if show_cursor && focused && indexed.point == Point::new(Line(cursor.line.0), Column(cursor.column.0)) {
+                bg = Some(FG);
+                fg = BG;
+            }
+            let style = CellStyle {
+                fg,
+                bg,
+                bold: cell.flags.contains(Flags::BOLD),
+                italic: cell.flags.contains(Flags::ITALIC),
+                underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
+                dim: cell.flags.contains(Flags::DIM),
+            };
+
+            let start = text.len();
+            text.push(if cell.c == '\0' { ' ' } else { cell.c });
+            if let Some(extra) = cell.zerowidth() {
+                text.extend(extra);
+            }
+            let end = text.len();
+            match runs.last_mut() {
+                Some((range, s)) if *s == style && range.end == start => range.end = end,
+                _ => runs.push((start..end, style)),
+            }
+        }
+        out.into_iter()
+            .map(|(text, runs)| {
+                let runs = runs
+                    .into_iter()
+                    .filter(|(_, s)| s.fg != FG || s.bg.is_some() || s.bold || s.italic || s.underline || s.dim)
+                    .map(|(r, s)| (r, s.highlight()))
+                    .collect();
+                (text, runs)
+            })
+            .collect()
+    }
+}
+
+fn window_size(size: TermSize) -> WindowSize {
+    WindowSize {
+        num_lines: size.lines as u16,
+        num_cols: size.cols as u16,
+        cell_width: 8,
+        cell_height: LINE_HEIGHT as u16,
+    }
+}
+
+fn hsla(c: u32) -> Hsla {
+    rgb(c).into()
+}
+
+fn resolve(color: Color, colors: &alacritty_terminal::term::color::Colors) -> u32 {
+    let pack = |r: u8, g: u8, b: u8| (r as u32) << 16 | (g as u32) << 8 | b as u32;
+    match color {
+        Color::Spec(rgb) => pack(rgb.r, rgb.g, rgb.b),
+        Color::Indexed(i) => colors[i as usize].map(|c| pack(c.r, c.g, c.b)).unwrap_or_else(|| palette(i as usize)),
+        Color::Named(n) => colors[n].map(|c| pack(c.r, c.g, c.b)).unwrap_or_else(|| match n {
+            NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::DimForeground => FG,
+            NamedColor::Background => BG,
+            NamedColor::Cursor => FG,
+            n if (n as usize) < 16 => ANSI[n as usize],
+            // Dim colours: the normal ones; DIM is drawn with fade_out.
+            n => ANSI[(n as usize).saturating_sub(NamedColor::DimBlack as usize) % 8],
+        }),
+    }
+}
+
+/// xterm's 256-colour palette beyond the first 16.
+fn palette(i: usize) -> u32 {
+    match i {
+        0..16 => ANSI[i],
+        16..232 => {
+            let i = i - 16;
+            let level = |v: usize| if v == 0 { 0 } else { 55 + v as u32 * 40 };
+            level(i / 36) << 16 | level(i / 6 % 6) << 8 | level(i % 6)
+        }
+        _ => {
+            let v = 8 + (i.min(255) - 232) as u32 * 10;
+            v << 16 | v << 8 | v
+        }
+    }
+}
+
+/// The bytes a key sends, or None to let the app handle it.
+fn key_bytes(ks: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
+    let m = &ks.modifiers;
+    let csi = |c: char| -> Vec<u8> {
+        if app_cursor { format!("\x1bO{c}") } else { format!("\x1b[{c}") }.into_bytes()
+    };
+    let named: Option<Vec<u8>> = match ks.key.as_str() {
+        "enter" => Some(b"\r".to_vec()),
+        "backspace" => Some(if m.alt { b"\x1b\x7f".to_vec() } else { b"\x7f".to_vec() }),
+        "tab" => Some(if m.shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() }),
+        "escape" => Some(b"\x1b".to_vec()),
+        "up" => Some(csi('A')),
+        "down" => Some(csi('B')),
+        "right" => Some(csi('C')),
+        "left" => Some(csi('D')),
+        "home" => Some(b"\x1b[H".to_vec()),
+        "end" => Some(b"\x1b[F".to_vec()),
+        "pageup" => Some(b"\x1b[5~".to_vec()),
+        "pagedown" => Some(b"\x1b[6~".to_vec()),
+        "delete" => Some(b"\x1b[3~".to_vec()),
+        "space" if m.control => Some(vec![0]),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    if m.control {
+        let c = ks.key.chars().next()?;
+        if ks.key.len() == 1 && c.is_ascii() {
+            let b = match c {
+                'a'..='z' => c as u8 - b'a' + 1,
+                '@' | '2' => 0,
+                '[' | '3' => 0x1b,
+                '\\' | '4' => 0x1c,
+                ']' | '5' => 0x1d,
+                '6' => 0x1e,
+                '/' | '7' => 0x1f,
+                _ => return None,
+            };
+            return Some(if m.alt { vec![0x1b, b] } else { vec![b] });
+        }
+        return None;
+    }
+    if m.alt {
+        // Option as Meta, like the web build's macOptionIsMeta.
+        let key = if ks.key == "space" { " " } else { ks.key.as_str() };
+        if key.chars().count() == 1 {
+            let mut v = vec![0x1b];
+            v.extend(if m.shift { key.to_uppercase() } else { key.to_string() }.into_bytes());
+            return Some(v);
+        }
+    }
+    let text = ks.key_char.clone().or_else(|| (ks.key == "space").then(|| " ".into()))?;
+    Some(text.into_bytes())
+}

@@ -1,0 +1,21 @@
+[package]
+name = "relay-native"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike: Relay on GPUI (terminal + native Plane item rendering)"
+
+[dependencies]
+gpui = "0.3.0"
+# runtime_shaders: compile Metal shaders at launch, so building doesn't need full Xcode.
+# font-kit: the macOS text system; without it nothing draws glyphs.
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
+alacritty_terminal = "0.26.0"
+scraper = "0.24"
+async-channel = "2"
+anyhow = "1"
+
+# Dependencies optimised even in dev builds: GPUI and the terminal parser are
+# slow unoptimised.
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,179 @@
+//! Spike: Relay on GPUI. Two views behind a sidebar: a terminal and a Plane
+//! work item whose description HTML is drawn natively. No Go, no network:
+//! the item is a fixture.
+
+mod html;
+mod terminal;
+
+use gpui::{
+    App, Bounds, Context, Entity, Focusable, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, point, prelude::*, px, rgb, size,
+};
+use gpui_platform::application;
+
+use terminal::TerminalView;
+
+pub const SIDEBAR_WIDTH: f32 = 200.0;
+
+/// What a Plane description looks like (TipTap HTML), checklist included.
+pub const SAMPLE_ITEM_HTML: &str = r#"
+<h2>Terminal feels slow</h2>
+<p>Panes draw with the DOM renderer; switch to the <strong>WebGL renderer</strong> and attach with <code>connect()</code> before fonts load. See <a href="https://xtermjs.org/">xterm.js</a> and <mention-component entity_name="ashwin"></mention-component>.</p>
+<ul data-type="taskList">
+  <li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked><span></span></label><div><p>Load the WebGL addon</p></div></li>
+  <li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Drop slow clients by <em>bytes</em>, not chunks</p></div></li>
+  <li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Repack the Nerd Font as <s>TTF</s> WOFF2</p></div></li>
+</ul>
+<h3>Notes</h3>
+<ol>
+  <li><p>Startup parses a 1.29 MB bundle.</p></li>
+  <li><p>Keychain reads run one after another:</p>
+    <ul><li><p>about 12 ms each on macOS</p></li><li><p>four before the window opens</p></li></ul>
+  </li>
+</ol>
+<blockquote><p>Plane is the source of truth; Relay writes changes back.</p></blockquote>
+<pre><code>go test ./internal/term
+ok  	github.com/shad0wcrawl3r/relay/internal/term	3.108s</code></pre>
+<hr>
+<image-component src="https://example.invalid/x.png" alt="profile.png"></image-component>
+<p>Unsafe bits are dropped: <a href="javascript:alert(1)">not a link</a><script>alert(1)</script></p>
+"#;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Terminal,
+    Item,
+}
+
+struct Relay {
+    tab: Tab,
+    terminal: Option<Entity<TerminalView>>,
+    terminal_error: Option<String>,
+    item: Vec<html::Block>,
+}
+
+impl Relay {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (terminal, terminal_error) = match TerminalView::spawn(window, cx) {
+            Ok(t) => (Some(t), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
+        Self { tab: Tab::Terminal, terminal, terminal_error, item: html::parse(SAMPLE_ITEM_HTML) }
+    }
+
+    fn nav(&self, tab: Tab, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.tab == tab;
+        div()
+            .id(label.clone())
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(active, |d| d.bg(rgb(0x27272a)).text_color(rgb(0xfafafa)))
+            .when(!active, |d| d.text_color(rgb(0xa1a1aa)).hover(|d| d.bg(rgb(0x18181b))))
+            .child(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.tab = tab;
+                if let (Tab::Terminal, Some(t)) = (tab, &this.terminal) {
+                    t.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                cx.notify();
+            }))
+    }
+
+    fn item_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let done = count(&self.item, true);
+        let total = count(&self.item, false);
+        div()
+            .id("item")
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(28.))
+            .text_color(rgb(html::TEXT_COLOR))
+            .text_size(px(14.))
+            .line_height(px(21.))
+            .child(
+                div()
+                    .max_w(px(720.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(div().text_color(rgb(0x71717a)).text_size(px(12.)).child(format!("RELAY-212 · In Progress · checklist {done}/{total}")))
+                    .child(html::render(&self.item, "desc", cx, |this: &mut Relay, index, value, _, cx| {
+                        // In the app this calls PlaneService.SetTask(project, item, index, value).
+                        html::set_task(&mut this.item, index, value);
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+fn count(blocks: &[html::Block], only_checked: bool) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b {
+            html::Block::Task { checked, body, .. } => usize::from(!only_checked || *checked) + count(body, only_checked),
+            html::Block::List { items, .. } => items.iter().map(|i| count(i, only_checked)).sum(),
+            html::Block::Quote(inner) => count(inner, only_checked),
+            _ => 0,
+        })
+        .sum()
+}
+
+impl Render for Relay {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let term_label: SharedString = self.terminal.as_ref().map(|t| t.read(cx).title()).unwrap_or("Terminal".into());
+        let main = match self.tab {
+            Tab::Terminal => match (&self.terminal, &self.terminal_error) {
+                (Some(t), _) => div().size_full().child(t.clone()),
+                (None, e) => div().p(px(20.)).text_color(rgb(0xf87171)).child(format!("Terminal failed to start: {}", e.clone().unwrap_or_default())),
+            },
+            Tab::Item => div().size_full().child(self.item_view(cx)),
+        };
+        div()
+            .flex()
+            .size_full()
+            .bg(rgb(0x09090b))
+            .font_family(".SystemUIFont")
+            .text_size(px(13.))
+            .child(
+                div()
+                    .w(px(SIDEBAR_WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .pt(px(44.)) // clear the traffic lights
+                    .px(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .border_r_1()
+                    .border_color(rgb(0x27272a))
+                    .child(div().px(px(10.)).pb(px(8.)).text_color(rgb(0x71717a)).text_size(px(11.)).child("RELAY · GPUI SPIKE"))
+                    .child(self.nav(Tab::Terminal, term_label, cx))
+                    .child(self.nav(Tab::Item, "Plane item".into(), cx)),
+            )
+            .child(div().flex_1().h_full().overflow_hidden().child(main))
+    }
+}
+
+fn main() {
+    application().run(|cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Relay (GPUI spike)".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(14.))),
+                }),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| Relay::new(window, cx)),
+        )
+        .detach_and_log_err(cx);
+        // One window: closing it ends the app (and its shell).
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.activate(true);
+    });
+}
