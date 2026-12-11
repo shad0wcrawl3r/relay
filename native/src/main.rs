@@ -4,6 +4,7 @@
 
 mod html;
 mod terminal;
+mod timing;
 
 use gpui::{
     App, Bounds, KeyBinding, KeyDownEvent, Menu, MenuItem, actions, Context, Entity, Focusable, SharedString, TitlebarOptions, Window, WindowBounds,
@@ -192,6 +193,7 @@ impl Relay {
 
 impl Render for Relay {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        timing::mark("first frame");
         let term_label: SharedString = self.terminal.as_ref().map(|t| t.read(cx).title()).unwrap_or("Terminal".into());
         let main = match self.tab {
             Tab::Terminal => match (&self.terminal, &self.terminal_error) {
@@ -264,6 +266,7 @@ fn register_with_core_text(bytes: &'static [u8]) {
 }
 
 fn main() {
+    timing::mark("main");
     application().run(|cx: &mut App| {
         // Prompt and file-type icons (Powerline, Nerd Font glyphs) come from
         // here; the terminal lists it as a fallback after the text font.

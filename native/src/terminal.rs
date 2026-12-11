@@ -104,6 +104,7 @@ impl TerminalView {
         // once per burst rather than once per event.
         cx.spawn(async move |this, cx| {
             while let Ok(first) = rx.recv().await {
+                crate::timing::mark("first shell output");
                 let mut events = vec![first];
                 while let Ok(more) = rx.try_recv() {
                     events.push(more);
@@ -236,6 +237,9 @@ impl Render for TerminalView {
 
         let focused = self.focus.is_focused(window);
         let lines = self.lines(focused);
+        if lines.iter().any(|(t, _)| !t.trim().is_empty()) {
+            crate::timing::mark("shell text drawn");
+        }
         let base = gpui::Font {
             fallbacks: Some(FontFallbacks::from_fonts(vec![SYMBOLS_FAMILY.into()])),
             ..font(FONT_FAMILY)
