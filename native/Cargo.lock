@@ -4018,6 +4018,8 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "async-channel",
+ "core-graphics",
+ "foreign-types",
  "gpui",
  "gpui_platform",
  "scraper",

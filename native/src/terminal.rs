@@ -16,10 +16,13 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla,
     KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString,
-    StyledText, UnderlineStyle, Window, div, font, prelude::*, px, rgb,
+    FontFallbacks, StyledText, UnderlineStyle, Window, div, font, prelude::*, px, rgb,
 };
 
 pub const FONT_FAMILY: &str = "Menlo";
+pub const SYMBOLS_FAMILY: &str = "Symbols Nerd Font Mono";
+pub static SYMBOLS_FONT: &[u8] =
+    include_bytes!("../../frontend/src/assets/fonts/SymbolsNerdFontMono-Regular.ttf");
 const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 19.0; // 13px × 1.45, as in the web build
 const PADDING: f32 = 10.0;
@@ -228,7 +231,7 @@ impl Render for TerminalView {
             .unwrap_or(8.0);
         // The spike's pane fills the window right of the sidebar.
         let viewport = window.viewport_size();
-        self.fit(viewport.width - px(crate::SIDEBAR_WIDTH), viewport.height, cell_width);
+        self.fit(viewport.width - px(crate::SIDEBAR_WIDTH + 1.0), viewport.height, cell_width);
 
         let focused = self.focus.is_focused(window);
         let lines = self.lines(focused);
@@ -247,7 +250,10 @@ impl Render for TerminalView {
             .p(px(PADDING))
             .bg(rgb(BG))
             .text_color(rgb(FG))
-            .font_family(FONT_FAMILY)
+            .font(gpui::Font {
+                fallbacks: Some(FontFallbacks::from_fonts(vec![SYMBOLS_FAMILY.into()])),
+                ..font(FONT_FAMILY)
+            })
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
             .overflow_hidden()

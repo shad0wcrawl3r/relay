@@ -149,7 +149,9 @@ fn inline_into(out: &mut Inline, el: ElementRef, mut mark: Mark) {
             return;
         }
         "a" => {
-            mark.link = true;
+            let href = v.attr("href").filter(|h| h.starts_with("https://") || h.starts_with("http://"));
+            // Only links Relay will open look like links.
+            mark.link = href.is_some();
             let start = out.text.len();
             for child in el.children() {
                 match ElementRef::wrap(child) {
@@ -161,7 +163,7 @@ fn inline_into(out: &mut Inline, el: ElementRef, mut mark: Mark) {
                     }
                 }
             }
-            if let Some(href) = v.attr("href").filter(|h| h.starts_with("https://") || h.starts_with("http://")) {
+            if let Some(href) = href {
                 out.links.push((start..out.text.len(), href.to_string()));
             }
             return;

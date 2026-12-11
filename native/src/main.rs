@@ -58,7 +58,12 @@ impl Relay {
             Ok(t) => (Some(t), None),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
-        Self { tab: Tab::Terminal, terminal, terminal_error, item: html::parse(SAMPLE_ITEM_HTML) }
+        // RELAY_SPIKE_TAB=item opens on the Plane item (for screenshots).
+        let tab = match std::env::var("RELAY_SPIKE_TAB").as_deref() {
+            Ok("item") => Tab::Item,
+            _ => Tab::Terminal,
+        };
+        Self { tab, terminal, terminal_error, item: html::parse(SAMPLE_ITEM_HTML) }
     }
 
     fn nav(&self, tab: Tab, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
@@ -156,8 +161,34 @@ impl Render for Relay {
     }
 }
 
+/// Fallback fonts are looked up by name through CoreText, which doesn't see
+/// fonts GPUI loaded from memory. Register the font for this process too.
+#[cfg(target_os = "macos")]
+fn register_with_core_text(bytes: &'static [u8]) {
+    use core_graphics::data_provider::CGDataProvider;
+    use core_graphics::font::CGFont;
+    use core_graphics::sys::CGFontRef;
+    use foreign_types::ForeignType;
+
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTFontManagerRegisterGraphicsFont(font: CGFontRef, error: *mut *const std::ffi::c_void) -> bool;
+    }
+    let provider = unsafe { CGDataProvider::from_slice(bytes) };
+    if let Ok(font) = CGFont::from_data_provider(provider) {
+        unsafe { CTFontManagerRegisterGraphicsFont(font.as_ptr(), std::ptr::null_mut()) };
+    }
+}
+
 fn main() {
     application().run(|cx: &mut App| {
+        // Prompt and file-type icons (Powerline, Nerd Font glyphs) come from
+        // here; the terminal lists it as a fallback after the text font.
+        cx.text_system()
+            .add_fonts(vec![std::borrow::Cow::Borrowed(terminal::SYMBOLS_FONT)])
+            .expect("load symbols font");
+        #[cfg(target_os = "macos")]
+        register_with_core_text(terminal::SYMBOLS_FONT);
         let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
         cx.open_window(
             WindowOptions {
