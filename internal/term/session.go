@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pty "github.com/aymanbagabas/go-pty"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
+	"github.com/shad0wcrawl3r/relay/internal/logs"
 )
 
 // Status is what the sessions sidebar shows for a session.
@@ -75,7 +77,7 @@ type Session struct {
 	altScreen bool
 	modes     map[ansi.Mode]bool
 	emu       *vt.Emulator
-	subs      map[chan []byte]struct{}
+	subs      map[chan []byte]*atomic.Int64 // pending bytes per client
 }
 
 func newID() string {
@@ -116,7 +118,7 @@ func start(o Options, scrollback int, onEvent func()) (*Session, error) {
 	s := &Session{
 		id: newID(), shell: o.Shell, created: time.Now(), pty: p, cmd: cmd, onEvent: onEvent,
 		name: o.Name, cwd: o.Cwd, since: time.Now(),
-		modes: map[ansi.Mode]bool{}, subs: map[chan []byte]struct{}{},
+		modes: map[ansi.Mode]bool{}, subs: map[chan []byte]*atomic.Int64{},
 	}
 	s.emu = vt.NewEmulator(o.Cols, o.Rows)
 	s.emu.SetScrollbackSize(scrollback)
@@ -151,15 +153,20 @@ func (s *Session) pump() {
 			chunk := append([]byte(nil), buf[:n]...)
 			s.mu.Lock()
 			_, _ = s.emu.Write(chunk)
-			for ch := range s.subs {
-				select {
-				case ch <- chunk:
-				default:
-					// Too slow to keep up: drop it. The pane reattaches and
-					// gets a fresh snapshot.
-					close(ch)
-					delete(s.subs, ch)
+			for ch, pending := range s.subs {
+				if pending.Add(int64(n)) <= maxPending {
+					select {
+					case ch <- chunk:
+						continue
+					default:
+					}
 				}
+				// Too far behind: drop it. The pane reattaches and gets a
+				// fresh snapshot, which resets the screen, so this is the
+				// last resort rather than the first.
+				termLog.Info("client too slow; detached", "behind_bytes", pending.Load())
+				close(ch)
+				delete(s.subs, ch)
 			}
 			s.mu.Unlock()
 		}
@@ -182,25 +189,45 @@ func (s *Session) wait() {
 	for ch := range s.subs {
 		close(ch)
 	}
-	s.subs = map[chan []byte]struct{}{}
+	s.subs = map[chan []byte]*atomic.Int64{}
 	s.mu.Unlock()
 	s.pty.Close()
 	s.changed()
 }
 
-// Attach returns a snapshot of the screen and a channel of output that
+// A client may fall this far behind before it's dropped. Output comes in
+// chunks of any size (a progress bar redraw is a few bytes, cat a file 32 KiB),
+// so the limit is in bytes; the channel only needs room for that many chunks.
+const (
+	maxPending = 8 << 20
+	subChunks  = 4096
+)
+
+var termLog = logs.For("terminal")
+
+// Stream is one client's live output. Call Took with each chunk's length once
+// it's been taken off C, so the session knows how far behind the client is.
+type Stream struct {
+	C       <-chan []byte
+	pending *atomic.Int64
+}
+
+func (st Stream) Took(n int) { st.pending.Add(-int64(n)) }
+
+// Attach returns a snapshot of the screen and a stream of output that
 // follows it with nothing lost or repeated. Call detach when done.
-func (s *Session) Attach() (snapshot []byte, out <-chan []byte, detach func()) {
-	ch := make(chan []byte, 256)
+func (s *Session) Attach() (snapshot []byte, out Stream, detach func()) {
+	ch := make(chan []byte, subChunks)
+	out = Stream{C: ch, pending: new(atomic.Int64)}
 	s.mu.Lock()
 	snapshot = s.snapshot()
 	if s.exited {
 		close(ch)
 	} else {
-		s.subs[ch] = struct{}{}
+		s.subs[ch] = out.pending
 	}
 	s.mu.Unlock()
-	return snapshot, ch, func() {
+	return snapshot, out, func() {
 		s.mu.Lock()
 		if _, ok := s.subs[ch]; ok {
 			delete(s.subs, ch)
