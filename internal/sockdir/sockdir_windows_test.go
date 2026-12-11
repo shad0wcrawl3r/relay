@@ -10,9 +10,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// aces returns the trustee SIDs of a path's DACL entries, read back from
-// Windows, and the DACL's SDDL for error messages.
-func aces(t *testing.T, path string) (sids []string, dacl string) {
+// aces returns the trustees of a path's DACL entries, read back from
+// Windows, and the DACL's SDDL for error messages. SDDL writes some SIDs as
+// aliases (SY for SYSTEM, LA for the built-in Administrator, which is the
+// account CI runs as), so each is converted back to a SID.
+func aces(t *testing.T, path string) (sids []*windows.SID, dacl string) {
 	t.Helper()
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -33,7 +35,11 @@ func aces(t *testing.T, path string) (sids []string, dacl string) {
 		if f[0] != "A" {
 			t.Fatalf("unexpected ACE type %q in %s", f[0], dacl)
 		}
-		sids = append(sids, f[5])
+		sid, err := windows.StringToSid(f[5])
+		if err != nil {
+			t.Fatalf("trustee %q in %s: %v", f[5], dacl, err)
+		}
+		sids = append(sids, sid)
 	}
 	return sids, dacl
 }
@@ -47,8 +53,7 @@ func TestSocketDACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	me := u.User.Sid.String()
-	allowed := map[string]bool{me: true, "SY": true}
+	me := u.User.Sid
 
 	for _, p := range []string{dir, sock} {
 		sids, dacl := aces(t, p)
@@ -59,10 +64,10 @@ func TestSocketDACL(t *testing.T) {
 		}
 		hasMe := false
 		for _, s := range sids {
-			if !allowed[s] {
+			if !s.Equals(me) && !s.IsWellKnown(windows.WinLocalSystemSid) {
 				t.Errorf("%s grants %s, want only the user and SYSTEM: %s", p, s, dacl)
 			}
-			hasMe = hasMe || s == me
+			hasMe = hasMe || s.Equals(me)
 		}
 		if !hasMe {
 			t.Errorf("%s doesn't grant the user (%s): %s", p, me, dacl)
