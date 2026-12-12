@@ -31,3 +31,6 @@ opt-level = 2
 
 [dev-dependencies]
 ttf-parser = "0.25.1"
+
+[workspace]
+members = [".", "crates/term-proto", "crates/term-host"]
