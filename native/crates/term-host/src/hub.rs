@@ -55,9 +55,9 @@ impl Hub {
     }
 
     pub fn list(&self) -> Vec<term_proto::Info> {
-        let mut v: Vec<_> = self.sessions.lock().unwrap().values().map(|s| s.info()).collect();
-        v.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
-        v
+        let mut v: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
+        v.sort_by_key(|s| s.seq);
+        v.iter().map(|s| s.info()).collect()
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Session>> {

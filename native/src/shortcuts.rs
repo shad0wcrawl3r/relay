@@ -33,6 +33,15 @@ pub const GROUPS: &[(&str, Option<&str>, &[(&str, &str)])] = &[
             ("T", "Terminal"),
         ],
     ),
+    (
+        "Terminal",
+        None,
+        &[
+            ("⌘ T", "New session"),
+            ("⌘ ⇧ ]", "Next session"),
+            ("⌘ ⇧ [", "Previous session"),
+        ],
+    ),
 ];
 
 impl Relay {

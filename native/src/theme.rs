@@ -59,9 +59,10 @@ pub mod icon {
     pub const COLLAPSE: &str = "\u{f100}";
     pub const EXPAND: &str = "\u{f101}";
     pub const CLOSE: &str = "\u{f00d}";
+    pub const PLUS: &str = "\u{f067}";
 
     #[cfg(test)]
-    pub const ALL: [&str; 12] = [BELL, CALENDAR, PEN, LAYERS, TERMINAL, SETTINGS, SYNC, LOCK, UNLOCK, COLLAPSE, EXPAND, CLOSE];
+    pub const ALL: [&str; 13] = [BELL, CALENDAR, PEN, LAYERS, TERMINAL, SETTINGS, SYNC, LOCK, UNLOCK, COLLAPSE, EXPAND, CLOSE, PLUS];
 }
 
 #[cfg(test)]

@@ -123,8 +123,11 @@ impl TermHost {
         self.send(Frame::control(&ToHost::Resize { id: id.into(), cols, rows }))
     }
 
-    /// Session tabs and splits (the rest of step 3) close sessions with this.
-    #[allow(dead_code)]
+    pub fn detach(&self, id: &str) -> Result<()> {
+        self.send(Frame::control(&ToHost::Detach { id: id.into() }))
+    }
+
+    /// Hangs up a live session; removes an exited one.
     pub fn kill(&self, id: &str) -> Result<()> {
         self.send(Frame::control(&ToHost::Kill { id: id.into() }))
     }

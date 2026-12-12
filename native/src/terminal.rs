@@ -76,6 +76,8 @@ pub struct TerminalView {
     title: Option<String>,
     pub exited: bool,
     scroll_px: f32,
+    /// Width of everything left of the pane (sidebars), set by Relay.
+    pub left: f32,
 }
 
 impl TerminalView {
@@ -108,15 +110,23 @@ impl TerminalView {
             .detach();
             let focus = cx.focus_handle();
             focus.focus(window, cx);
-            Self { term, parser: Processor::new(), host, id: None, size, focus, title: None, exited: false, scroll_px: 0.0 }
+            Self { term, parser: Processor::new(), host, id: None, size, focus, title: None, exited: false, scroll_px: 0.0, left: 0.0 }
         })
     }
 
     /// Shows a session: sizes it to this pane, then attaches. The host
     /// answers with a snapshot (which starts with a reset) and live output.
     pub fn show(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(old) = self.id.take() {
+            if old != id {
+                let _ = self.host.detach(&old);
+            }
+        }
+        // A fresh parser: the old session may have stopped mid-sequence.
+        self.parser = Processor::new();
         self.exited = false;
         self.title = None;
+        self.scroll_px = 0.0;
         let _ = self.host.resize(&id, self.size.cols as u16, self.size.lines as u16);
         let _ = self.host.attach(&id);
         self.id = Some(id);
@@ -255,9 +265,9 @@ impl Render for TerminalView {
             .advance(font_id, px(FONT_SIZE), 'm')
             .map(|s| f32::from(s.width))
             .unwrap_or(8.0);
-        // The spike's pane fills the window right of the sidebar.
+        // The pane fills the window right of the sidebars.
         let viewport = window.viewport_size();
-        self.fit(viewport.width - px(crate::SIDEBAR_WIDTH + 1.0), viewport.height, cell_width);
+        self.fit(viewport.width - px(self.left), viewport.height, cell_width);
 
         let focused = self.focus.is_focused(window);
         let lines = self.lines(focused);

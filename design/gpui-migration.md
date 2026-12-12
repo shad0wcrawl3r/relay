@@ -113,8 +113,13 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   shell (after a crash) or makes one, and shuts the host down on quit. Checked
   by force-killing the UI: the shell kept its half-typed line and the new UI
   carried on.
-- **Still to do in step 3:** several sessions (tabs, the sessions list),
-  splits, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the
+- **Sessions sidebar** (`native/src/sessions.rs`, 248px as in the design):
+  every session with a status dot, idle / running / done / exit N, and the
+  running process; click to show one, × to close (a live one is hung up and
+  hidden, then removed once it exits), + or ⌘T for a new one, ⌘⇧] / ⌘⇧[ to
+  step through them. Closing the shown session moves to the nearest live
+  one. Enter in an ended shell replaces it.
+- **Still to do in step 3:** tabs and splits, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the
   shell picker.
 
 ## 3. UI toolkit: plain GPUI, our own components

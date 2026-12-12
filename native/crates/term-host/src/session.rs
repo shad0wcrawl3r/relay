@@ -65,6 +65,8 @@ struct Inner {
 
 pub struct Session {
     pub id: String,
+    /// Order of creation, for listing.
+    pub seq: u64,
     shell: String,
     created: u64,
     pid: Option<u32>,
@@ -73,6 +75,8 @@ pub struct Session {
     writer: Mutex<Box<dyn Write + Send>>,
     inner: Mutex<Inner>,
 }
+
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn new_id() -> String {
     let mut b = [0u8; 6];
@@ -151,6 +155,7 @@ impl Session {
         );
         let s = Arc::new(Session {
             id: new_id(),
+            seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             shell: base,
             created: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
             pid,
