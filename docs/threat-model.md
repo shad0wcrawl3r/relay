@@ -161,6 +161,11 @@ OAuth sign-in.
   the port but can't learn the token.
 - Shell integration is injected when a session starts. Relay never edits the
   user's dotfiles.
+- The native app (GPUI, `native/`) runs shells in `relay-term-host` instead: a
+  Unix socket, 0600 in a 0700 folder, every connection's user ID checked, one
+  host per user. It holds terminal output, each shell's working directory and
+  the UI's tab layout in memory only (so a UI crash loses nothing), never on
+  disk, and logs none of it. It ends with Relay's quit.
 - **Known gap:** the WebSocket accept skips the Origin check
   (`InsecureSkipVerify`). The token is the only gate today; checking the
   webview's origin as well would add a second one. Tracked as a follow-up.

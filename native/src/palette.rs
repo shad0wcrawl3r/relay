@@ -23,6 +23,72 @@ pub enum Action {
     Create { project: String, state: Option<String> },
     Go(Route),
     Sync,
+    /// Sets the shown terminal session's folder.
+    SessionDir(String),
+    /// Picks the session's folder in a dialog.
+    PickSessionDir,
+    NewSession,
+    NewTab,
+}
+
+/// The terminal's session in the palette: its folder, and the focused
+/// pane's, when there is a session.
+pub struct TermCtx<'a> {
+    pub session_cwd: &'a str,
+    pub pane_cwd: Option<&'a str>,
+    pub home: &'a str,
+}
+
+/// A typed path, with ~ expanded, when it looks like one.
+fn typed_path(text: &str, home: &str) -> Option<String> {
+    let t = text.trim();
+    match t.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => Some(format!("{home}{rest}")),
+        _ if t.starts_with('/') => Some(t.to_string()),
+        _ => None,
+    }
+}
+
+/// The terminal's choices: a typed folder first, then the session commands
+/// that match.
+pub fn terminal_choices(text: &str, term: Option<&TermCtx>, is_dir: impl Fn(&str) -> bool) -> (Vec<Choice>, Vec<Choice>) {
+    let q = text.trim().to_lowercase();
+    let mut first = vec![];
+    let mut rest = vec![
+        Choice { label: "New terminal session".into(), hint: String::new(), keys: "⌘ N", action: Action::NewSession },
+        Choice { label: "New terminal tab".into(), hint: String::new(), keys: "⌘ T", action: Action::NewTab },
+    ];
+    if let Some(term) = term {
+        let tilde = |p: &str| match p.strip_prefix(term.home) {
+            Some(r) if r.is_empty() || r.starts_with('/') => format!("~{r}"),
+            _ => p.to_string(),
+        };
+        let path = typed_path(text, term.home).map(|p| match p.trim_end_matches('/') {
+            "" => "/".to_string(),
+            p => p.to_string(),
+        });
+        if let Some(path) = path.filter(|p| is_dir(p)) {
+            first.push(Choice {
+                label: format!("Start new tabs in {}", tilde(&path)),
+                hint: "session folder".into(),
+                keys: "↵",
+                action: Action::SessionDir(path),
+            });
+        }
+        if let Some(pane) = term.pane_cwd.filter(|p| !p.is_empty() && *p != term.session_cwd) {
+            rest.push(Choice {
+                label: "Start new tabs in this pane's folder".into(),
+                hint: tilde(pane),
+                keys: "",
+                action: Action::SessionDir(pane.to_string()),
+            });
+        }
+        rest.push(Choice { label: "Choose the session's folder…".into(), hint: tilde(term.session_cwd), keys: "", action: Action::PickSessionDir });
+    }
+    // Matched on the words people use for it too.
+    let words = |c: &Choice| format!("{} terminal session folder directory cwd", c.label.to_lowercase());
+    rest.retain(|c| q.is_empty() || words(c).contains(&q));
+    (first, rest)
 }
 
 #[derive(Clone)]
@@ -105,7 +171,15 @@ impl Relay {
 
     fn palette_choices(&self, cx: &Context<Self>) -> Vec<Choice> {
         let Some(p) = &self.palette else { return vec![] };
-        choices(&self.plane.snapshot, p.input.read(cx).text(), p.target.as_deref())
+        let text = p.input.read(cx).text();
+        let home = crate::workspace::home();
+        let pane = self.term.focused().and_then(|id| self.term.info(&id).map(|s| s.cwd.clone()));
+        let term = self.term.current().map(|g| TermCtx { session_cwd: &g.cwd, pane_cwd: pane.as_deref(), home: &home });
+        let (first, rest) = terminal_choices(text, term.as_ref(), |p| std::path::Path::new(p).is_dir());
+        let mut out = first;
+        out.extend(choices(&self.plane.snapshot, text, p.target.as_deref()));
+        out.extend(rest);
+        out
     }
 
     fn palette_event(&mut self, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -147,6 +221,36 @@ impl Relay {
                 self.sync_now(cx);
             }
             Action::Create { project, state } => self.create_item(project, state, window, cx),
+            Action::SessionDir(dir) => {
+                self.close_palette(window, cx);
+                self.set_session_dir(dir, cx);
+            }
+            Action::NewSession => {
+                self.close_palette(window, cx);
+                self.new_group(window, cx);
+            }
+            Action::NewTab => {
+                self.close_palette(window, cx);
+                self.new_tab(window, cx);
+            }
+            Action::PickSessionDir => {
+                self.close_palette(window, cx);
+                let pick = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Start new tabs here".into()),
+                });
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = pick.await {
+                        if let Some(dir) = paths.first() {
+                            let dir = dir.to_string_lossy().into_owned();
+                            this.update(cx, |this, cx| this.set_session_dir(dir, cx)).ok();
+                        }
+                    }
+                })
+                .detach();
+            }
         }
     }
 
@@ -300,5 +404,24 @@ mod tests {
     fn no_plane_means_no_boards_or_create() {
         let c = choices(&plane::Snapshot::default(), "post", None);
         assert_eq!(c.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Posts"]);
+    }
+
+    #[test]
+    fn a_typed_folder_comes_first_and_session_commands_match_their_words() {
+        let term = TermCtx { session_cwd: "/Users/a", pane_cwd: Some("/Users/a/src"), home: "/Users/a" };
+        let dirs = |p: &str| ["/Users/a/src", "/tmp", "/"].contains(&p);
+        let (first, _) = terminal_choices("~/src/", Some(&term), dirs);
+        assert_eq!(first[0].label, "Start new tabs in ~/src");
+        assert!(matches!(&first[0].action, Action::SessionDir(d) if d == "/Users/a/src"));
+        assert!(terminal_choices("/nope", Some(&term), dirs).0.is_empty(), "only folders that exist");
+        assert!(terminal_choices("~/src", None, dirs).0.is_empty(), "no session, nothing to set");
+
+        let (_, rest) = terminal_choices("", Some(&term), dirs);
+        let labels: Vec<_> = rest.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["New terminal session", "New terminal tab", "Start new tabs in this pane's folder", "Choose the session's folder…"]);
+        let (_, rest) = terminal_choices("cwd", Some(&term), dirs);
+        assert_eq!(rest.len(), 4, "cwd finds them all");
+        let same = TermCtx { pane_cwd: Some("/Users/a"), ..term };
+        assert!(!terminal_choices("", Some(&same), dirs).1.iter().any(|c| c.label.contains("this pane")), "nothing to offer when they agree");
     }
 }

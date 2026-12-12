@@ -216,3 +216,29 @@ fn a_crash_is_told_apart_from_an_exit_and_keeps_its_output() {
     ui.send(&ToHost::Attach { id: crash });
     ui.wait_for("before-5");
 }
+
+#[test]
+fn shells_report_their_directory_and_the_layout_outlives_the_ui() {
+    let host = Host::start("cwd");
+    let mut ui = host.connect();
+    let start = std::env::temp_dir().canonicalize().unwrap();
+    ui.send(&ToHost::Create { req: 1, options: Options { shell: "/bin/sh".into(), cwd: start.to_string_lossy().into(), ..Default::default() } });
+    let id = loop {
+        if let ToUi::Created { info, .. } = ui.control() {
+            break info.id;
+        }
+    };
+    let canon = |p: &str| Path::new(p).canonicalize().ok();
+    ui.sessions_until(|s| s.first().is_some_and(|i| canon(&i.cwd) == Some(start.clone())));
+    ui.input(&id, b"cd /\n");
+    ui.sessions_until(|s| s.first().is_some_and(|i| i.cwd == "/"));
+
+    let layout = serde_json::json!({"groups": [{"cwd": "/", "tabs": [id]}]});
+    ui.send(&ToHost::SetLayout { layout: layout.clone() });
+    ui.send(&ToHost::Rename { id: id.clone(), name: "sync".into() }); // a round trip, so SetLayout has landed
+    ui.sessions_until(|s| s.first().is_some_and(|i| i.name == "sync"));
+    drop(ui);
+    let mut ui = host.connect();
+    assert!(matches!(ui.control(), ToUi::Hello { .. }));
+    assert_eq!(ui.control(), ToUi::Layout { layout });
+}

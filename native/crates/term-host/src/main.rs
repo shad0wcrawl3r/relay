@@ -154,6 +154,10 @@ fn serve(stream: UnixStream, hub: Arc<Hub>) {
         _ => return,
     }
     client.send(Frame::control(&ToUi::Hello { version: VERSION, pid: std::process::id() }));
+    let layout = hub.layout.lock().unwrap().clone();
+    if !layout.is_null() {
+        client.send(Frame::control(&ToUi::Layout { layout }));
+    }
     client.send(Frame::control(&ToUi::Sessions { sessions: hub.list() }));
     hub.add_client(client.clone());
 
@@ -177,6 +181,7 @@ fn serve(stream: UnixStream, hub: Arc<Hub>) {
 fn handle(msg: ToHost, client: &Arc<Client>, hub: &Arc<Hub>) {
     match msg {
         ToHost::Hello { .. } => {}
+        ToHost::SetLayout { layout } => *hub.layout.lock().unwrap() = layout,
         ToHost::Create { req, options } => match Session::start(options, hub.clone()) {
             Ok(s) => {
                 let info = s.info();

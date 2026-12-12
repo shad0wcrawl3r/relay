@@ -124,17 +124,18 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   the signal; Enter restarts it, ⌘W closes it. When the shown session goes,
   the pane moves to the nearest live one, or shows "No sessions" when none
   is left (a new shell starts only at launch).
-- **Tabs and splits** (`native/src/workspace.rs`, layout tree in `layout.rs`):
-  a 48px tab bar (focused session's name, "N panes" chip, + new tab, split
-  right / down), panes with a 36px header (name, process, ×) and 5px
-  gutters; the focused pane is outlined. ⌘T new tab, ⌘D / ⌘⇧D split right /
-  down, ⌘W closes the focused pane's session, ⌘] / ⌘[ panes, ⌘⇧] / ⌘⇧[ tabs.
-  The sidebar groups sessions In this tab / Other tabs / Background; a
-  click focuses one in a tab, or swaps a background one into the focused
-  pane (that pane's session goes to the background). Each pane measures
-  its own text area and attaches once it knows its size. Layout isn't
-  remembered across launches yet; a relaunch shows one live session and
-  the rest in the background. `RELAY_SPIKE_SPLITS=1` splits at launch.
+- **Sessions, tabs, panes, as tmux** (`native/src/workspace.rs`, layout tree
+  in `layout.rs`, decided 2026-12-12): the sidebar lists sessions; each
+  session is a set of tabs along the top; each tab a tree of split panes,
+  each pane one host shell. A session has a working directory, and every tab
+  and pane it opens starts there. It changes from ⌘K (type a path, "Choose
+  the session's folder…", or "this pane's folder"), or by itself while the
+  session has one tab: it follows that tab's focused shell, so `cd`, then ⌘T.
+  Sessions are named after their folder. ⌘N new session, ⌘⌥↓/↑ sessions,
+  ⌘T tab, ⌘D / ⌘⇧D split, ⌘W pane, ⌘] / ⌘[ panes, ⌘⇧] / ⌘⇧[ tabs.
+  Panes are rounded cards with gaps. The host reports each shell's cwd and
+  keeps the UI's layout in memory (protocol v2), so a UI crash comes back to
+  the same sessions, tabs and splits. `RELAY_SPIKE_SPLITS=1` splits at launch.
 - **Still to do in step 3:** dragging gutters to resize, zoom, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the
   shell picker.
 

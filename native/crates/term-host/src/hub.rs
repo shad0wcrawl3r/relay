@@ -41,6 +41,8 @@ impl Client {
 pub struct Hub {
     pub sessions: Mutex<BTreeMap<String, Arc<Session>>>,
     pub clients: Mutex<Vec<Arc<Client>>>,
+    /// The UI's layout (ToHost::SetLayout), in memory only.
+    pub layout: Mutex<serde_json::Value>,
     /// When the last client left or the last session ended.
     pub idle_since: Mutex<Option<Instant>>,
 }
@@ -50,6 +52,7 @@ impl Hub {
         Arc::new(Hub {
             sessions: Mutex::new(BTreeMap::new()),
             clients: Mutex::new(vec![]),
+            layout: Mutex::new(serde_json::Value::Null),
             idle_since: Mutex::new(Some(Instant::now())),
         })
     }

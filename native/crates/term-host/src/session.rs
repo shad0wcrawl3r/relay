@@ -57,6 +57,7 @@ struct Inner {
     parser: Processor<StdSyncHandler>,
     size: Size,
     process: String,
+    cwd: String,
     exited: bool,
     exit_code: Option<i32>,
     signal: Option<String>,
@@ -169,6 +170,7 @@ impl Session {
                 parser: Processor::new(),
                 size,
                 process: String::new(),
+                cwd: cwd.clone(),
                 exited: false,
                 exit_code: None,
                 signal: None,
@@ -291,19 +293,26 @@ impl Session {
         });
     }
 
-    /// Updates the foreground process; true when it changed.
+    /// Updates the foreground process and the shell's directory; true when
+    /// either changed.
     pub fn refresh(&self) -> bool {
         if self.is_exited() {
             return false;
         }
         let leader = self.master.lock().unwrap().process_group_leader();
         let proc = leader.map(crate::proc::name).unwrap_or_default();
+        let cwd = self.pid.and_then(|p| crate::proc::cwd(p as libc::pid_t));
         let mut inner = self.inner.lock().unwrap();
-        if inner.process == proc {
-            return false;
+        let mut changed = false;
+        if inner.process != proc {
+            inner.process = proc;
+            changed = true;
         }
-        inner.process = proc;
-        true
+        if let Some(cwd) = cwd.filter(|c| *c != inner.cwd) {
+            inner.cwd = cwd;
+            changed = true;
+        }
+        changed
     }
 
     pub fn info(&self) -> Info {
@@ -321,6 +330,7 @@ impl Session {
             shell: self.shell.clone(),
             title: self.title.lock().unwrap().clone().unwrap_or_default(),
             process: inner.process.clone(),
+            cwd: inner.cwd.clone(),
             status,
             exit_code: inner.exit_code,
             signal: inner.signal.clone(),

@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use theme as t;
 
 actions!(relay, [Quit, CloseWindow, ToggleSidebar, OpenSettings, SyncNow, OpenPalette, ShowShortcuts]);
-actions!(terminal, [NewTab, SplitRight, SplitDown, ClosePane, NextTab, PrevTab, NextPane, PrevPane]);
+actions!(terminal, [NewSession, NextSession, PrevSession, NewTab, SplitRight, SplitDown, ClosePane, NextTab, PrevTab, NextPane, PrevPane]);
 
 pub const SIDEBAR_WIDTH: f32 = 220.0;
 pub const RAIL_WIDTH: f32 = 56.0;
@@ -743,7 +743,7 @@ impl Relay {
 impl Render for Relay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         timing::mark("first frame");
-        self.sync_terminal_focus(window, cx);
+        self.sync_terminal(window, cx);
         div()
             .track_focus(&self.focus)
             .key_context("Relay")
@@ -756,6 +756,9 @@ impl Render for Relay {
                 this.open_palette(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| this.set_shortcuts(!this.shortcuts_open, window, cx)))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_group(window, cx)))
+            .on_action(cx.listener(|this, _: &NextSession, _, cx| this.step_group(1, cx)))
+            .on_action(cx.listener(|this, _: &PrevSession, _, cx| this.step_group(-1, cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &SplitRight, _, cx| this.split(layout::Dir::Row, cx)))
             .on_action(cx.listener(|this, _: &SplitDown, _, cx| this.split(layout::Dir::Column, cx)))
@@ -838,6 +841,9 @@ fn main() {
             KeyBinding::new("cmd-k", OpenPalette, None),
             KeyBinding::new("cmd-?", ShowShortcuts, None),
             KeyBinding::new("cmd-shift-/", ShowShortcuts, None),
+            KeyBinding::new("cmd-n", NewSession, None),
+            KeyBinding::new("cmd-alt-down", NextSession, None),
+            KeyBinding::new("cmd-alt-up", PrevSession, None),
             KeyBinding::new("cmd-t", NewTab, None),
             KeyBinding::new("cmd-d", SplitRight, None),
             KeyBinding::new("cmd-shift-d", SplitDown, None),

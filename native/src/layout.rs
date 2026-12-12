@@ -1,7 +1,9 @@
 //! A terminal tab's panes: a tree of splits whose leaves are sessions
 //! (design/README.md, Terminal: "per-tab layout tree").
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Dir {
     /// Side by side: "split right".
     Row,
@@ -9,7 +11,7 @@ pub enum Dir {
     Column,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Node {
     Pane(String),
     /// Two or more children, each with its share of the space (sizes sum to 1).
@@ -81,6 +83,11 @@ impl Node {
         }
     }
 
+    /// Drops every pane `keep` says no to; None when nothing is left.
+    pub fn retain(self, keep: &impl Fn(&str) -> bool) -> Option<Node> {
+        self.panes().into_iter().filter(|p| !keep(p)).fold(Some(self), |n, p| n.and_then(|n| n.remove(&p)))
+    }
+
     /// Puts `new` in `old`'s place.
     pub fn replace(&mut self, old: &str, new: &str) -> bool {
         match self {
@@ -95,7 +102,7 @@ impl Node {
 }
 
 /// A terminal tab: its panes and the one that has focus.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
     pub root: Node,
     pub focused: String,
@@ -174,6 +181,15 @@ mod tests {
         let n = Node::Split { dir: Dir::Row, children: vec![p("a"), p("b"), p("c")], sizes: vec![0.5, 0.25, 0.25] };
         let Some(Node::Split { sizes, .. }) = n.remove("c") else { panic!() };
         assert_eq!(sizes, [0.5 / 0.75, 0.25 / 0.75]);
+    }
+
+    #[test]
+    fn retaining_prunes_and_collapses() {
+        let mut n = p("a");
+        n.split("a", "b".into(), Dir::Row);
+        n.split("b", "c".into(), Dir::Column);
+        assert_eq!(n.clone().retain(&|id| id != "b"), Some(Node::Split { dir: Dir::Row, children: vec![p("a"), p("c")], sizes: vec![0.5, 0.5] }));
+        assert_eq!(n.retain(&|_| false), None);
     }
 
     #[test]

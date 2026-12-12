@@ -1,11 +1,20 @@
-//! The terminal view (design/README.md, Terminal canvas): tabs, each a tree
-//! of split panes showing relay-term-host sessions, beside the Sessions
-//! sidebar. Sessions not in any tab keep running in the background.
+//! The terminal view, arranged like tmux: sessions in the sidebar, each a
+//! set of tabs along the top, each tab a tree of split panes. A pane shows
+//! one shell, which relay-term-host runs (the host calls shells "sessions";
+//! here a session is the group).
+//!
+//! A session has a working directory, and every tab and pane it opens starts
+//! there. It changes from the palette, or by itself while the session has
+//! one tab: it follows that tab's shell, so `cd` and then ⌘T opens tabs there.
+//!
+//! The arrangement is handed to the host (in memory only) whenever it
+//! changes, so a UI that crashed comes back to the same tabs and panes.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{AnyElement, ClickEvent, Context, Entity, Focusable, SharedString, Window, div, prelude::*, px, relative, rgb};
+use serde::{Deserialize, Serialize};
 use term_proto::{Info, Status};
 
 use crate::layout::{Dir, Node, Tab};
@@ -14,13 +23,42 @@ use crate::termhost::{HostEvent, TermHost};
 use crate::theme::{self as t, icon};
 use crate::{Relay, Route, sessions};
 
-/// Where a session asked for goes once the host has made it.
+/// A session: tabs that start in its directory.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: u64,
+    pub cwd: String,
+    pub tabs: Vec<Tab>,
+    /// The tab shown.
+    pub active: usize,
+}
+
+impl Group {
+    pub fn shells(&self) -> Vec<String> {
+        self.tabs.iter().flat_map(|t| t.root.panes()).collect()
+    }
+
+    fn focused(&self) -> Option<&str> {
+        self.tabs.get(self.active).map(|t| t.focused.as_str())
+    }
+}
+
+/// What the host keeps for the next UI.
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    groups: Vec<Group>,
+    active: usize,
+    next: u64,
+}
+
+/// Where a shell asked for goes once the host has made it.
 #[derive(Clone, Debug)]
 pub enum Place {
-    NewTab,
+    NewGroup,
+    NewTab { group: u64 },
     /// Beside `target`, if it's still open; else a new tab.
     Split { target: String, dir: Dir },
-    /// In `old`'s pane (Enter on an ended session).
+    /// In `old`'s pane (Enter on an ended shell).
     Replace { old: String },
 }
 
@@ -28,40 +66,134 @@ pub enum Place {
 pub struct Workspace {
     pub host: Option<Arc<TermHost>>,
     pub error: Option<String>,
-    /// The host's sessions, oldest first.
+    /// The host's shells, oldest first.
     pub sessions: Vec<Info>,
-    /// Closed, or ended and not wanted: hidden, removed once the host has.
+    /// Closed, or ended and not wanted: hidden, gone once the host drops them.
     pub closing: HashSet<String>,
-    /// The first sessions list has come: from then on, no tab left means an
-    /// empty view, not a new shell.
+    /// The first shells list has come (and the layout with it).
     pub started: bool,
     /// [terminal] CLOSE_ON_EXIT, on until Settings says otherwise.
     pub close_on_exit: bool,
-    pub tabs: Vec<Tab>,
+    pub groups: Vec<Group>,
+    /// The session shown.
     pub active: usize,
-    /// A view per session that's in a tab.
+    next_group: u64,
+    /// A view per shell that's in a tab.
     pub views: HashMap<String, Entity<TerminalView>>,
     pub pending: HashMap<u64, Place>,
-    /// Focus the active tab's focused pane at the next frame.
+    /// Focus the shown pane at the next frame.
     pub needs_focus: bool,
+    /// The layout the last UI left, until the first shells list.
+    restore: Option<serde_json::Value>,
+    /// The layout last handed to the host.
+    sent: String,
+}
+
+pub fn home() -> String {
+    std::env::var("HOME").unwrap_or_else(|_| "/".into())
 }
 
 impl Workspace {
-    /// The sessions to list: all but the ones the user closed.
+    /// The shells to show: all but the ones closed.
     pub fn visible(&self) -> Vec<Info> {
         self.sessions.iter().filter(|s| !self.closing.contains(&s.id)).cloned().collect()
     }
 
-    fn info(&self, id: &str) -> Option<&Info> {
+    pub fn info(&self, id: &str) -> Option<&Info> {
         self.sessions.iter().find(|s| s.id == id)
     }
 
-    pub fn tab_of(&self, id: &str) -> Option<usize> {
-        self.tabs.iter().position(|t| t.root.contains(id))
+    /// The session and tab a shell is in.
+    fn locate(&self, shell: &str) -> Option<(usize, usize)> {
+        self.groups.iter().enumerate().find_map(|(g, grp)| grp.tabs.iter().position(|t| t.root.contains(shell)).map(|t| (g, t)))
     }
 
+    fn group(&self, id: u64) -> Option<usize> {
+        self.groups.iter().position(|g| g.id == id)
+    }
+
+    pub fn current(&self) -> Option<&Group> {
+        self.groups.get(self.active)
+    }
+
+    /// The shell with focus in the shown tab.
     pub fn focused(&self) -> Option<String> {
-        self.tabs.get(self.active).map(|t| t.focused.clone())
+        self.current().and_then(|g| g.focused()).map(str::to_string)
+    }
+
+    fn new_group(&mut self, cwd: String, shell: String) -> usize {
+        self.next_group += 1;
+        self.groups.push(Group { id: self.next_group, cwd, tabs: vec![Tab::new(shell)], active: 0 });
+        self.groups.len() - 1
+    }
+
+    /// Takes a shell out of its tab; an empty tab goes, and an empty session.
+    fn remove_shell(&mut self, shell: &str) {
+        let Some((g, t)) = self.locate(shell) else { return };
+        let grp = &mut self.groups[g];
+        if !grp.tabs[t].remove(shell) {
+            grp.tabs.remove(t);
+            if grp.active > t || grp.active >= grp.tabs.len() {
+                grp.active = grp.active.saturating_sub(1);
+            }
+        }
+        if grp.tabs.is_empty() {
+            self.groups.remove(g);
+            if self.active > g || self.active >= self.groups.len() {
+                self.active = self.active.saturating_sub(1);
+            }
+        }
+    }
+
+    /// A session with one tab follows that tab's shell's directory.
+    fn follow_cwds(&mut self) {
+        for i in 0..self.groups.len() {
+            if let [tab] = self.groups[i].tabs.as_slice() {
+                if let Some(cwd) = self.info(&tab.focused).map(|s| s.cwd.clone()).filter(|c| !c.is_empty()) {
+                    self.groups[i].cwd = cwd;
+                }
+            }
+        }
+    }
+
+    /// Takes the last UI's layout: drops shells that are gone, and puts
+    /// shells no session holds (an older UI's) in a session of their own.
+    fn restore(&mut self, saved: Option<serde_json::Value>) {
+        let live: HashSet<String> = self.visible().into_iter().map(|s| s.id).collect();
+        if let Some(saved) = saved.and_then(|v| serde_json::from_value::<Saved>(v).ok()) {
+            self.next_group = saved.next;
+            self.active = saved.active;
+            self.groups = saved
+                .groups
+                .into_iter()
+                .filter_map(|mut g| {
+                    g.tabs = std::mem::take(&mut g.tabs)
+                        .into_iter()
+                        .filter_map(|tab| {
+                            let root = tab.root.retain(&|id| live.contains(id))?;
+                            let focused = if root.contains(&tab.focused) { tab.focused } else { root.panes()[0].clone() };
+                            Some(Tab { root, focused })
+                        })
+                        .collect();
+                    g.active = g.active.min(g.tabs.len().saturating_sub(1));
+                    (!g.tabs.is_empty()).then_some(g)
+                })
+                .collect();
+            self.active = self.active.min(self.groups.len().saturating_sub(1));
+        }
+        let held: HashSet<String> = self.groups.iter().flat_map(Group::shells).collect();
+        let orphans: Vec<Info> = self.visible().into_iter().filter(|s| !held.contains(&s.id)).collect();
+        if let Some(first) = orphans.first() {
+            let cwd = if first.cwd.is_empty() { home() } else { first.cwd.clone() };
+            let g = self.new_group(cwd, first.id.clone());
+            for s in &orphans[1..] {
+                self.groups[g].tabs.push(Tab::new(s.id.clone()));
+            }
+        }
+    }
+
+    fn saved(&self) -> serde_json::Value {
+        serde_json::to_value(Saved { groups: self.groups.clone(), active: self.active, next: self.next_group }).unwrap_or_default()
     }
 }
 
@@ -83,6 +215,7 @@ impl Relay {
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = events.recv().await {
                 let alive = this.update(cx, |this, cx| match ev {
+                    HostEvent::Layout(v) => this.term.restore = Some(v),
                     HostEvent::Sessions(list) => this.sessions_changed(list, cx),
                     HostEvent::Created { req, info } => {
                         if let Some(place) = this.term.pending.remove(&req) {
@@ -102,7 +235,7 @@ impl Relay {
                         this.term.error = Some("relay-term-host stopped. Restart Relay to get your terminal back.".into());
                         this.term.host = None;
                         this.term.views.clear();
-                        this.term.tabs.clear();
+                        this.term.groups.clear();
                         cx.notify();
                     }
                 });
@@ -121,10 +254,10 @@ impl Relay {
         }
     }
 
-    /// A new sessions list. A closed session is removed once it ends, and
-    /// one whose shell exited by itself when the setting says so; a crashed
-    /// one stays with its output. Panes whose session went close. At launch
-    /// it shows a live shell (one a crashed UI left) or starts one.
+    /// A new shells list. A closed shell is removed once it ends, and one
+    /// that exited by itself when the setting says so; a crashed one stays
+    /// with its output. Panes whose shell went close. At launch the last
+    /// UI's layout comes back, or a first session starts.
     fn sessions_changed(&mut self, list: Vec<Info>, cx: &mut Context<Self>) {
         let ws = &mut self.term;
         let gone: Vec<String> = list
@@ -141,11 +274,26 @@ impl Relay {
         ws.closing.retain(|id| list.iter().any(|s| &s.id == id));
         ws.sessions = list;
 
-        let visible: HashSet<String> = ws.visible().into_iter().map(|s| s.id).collect();
-        let shown: Vec<String> = ws.tabs.iter().flat_map(|t| t.root.panes()).collect();
+        if !ws.started {
+            ws.started = true;
+            let saved = ws.restore.take();
+            ws.restore(saved);
+            for id in ws.groups.iter().flat_map(Group::shells).collect::<Vec<_>>() {
+                self.view_for(&id, cx);
+            }
+            if self.term.groups.is_empty() && self.term.pending.is_empty() {
+                self.open_shell(Place::NewGroup, cx);
+                self.spike_splits(cx);
+            }
+            self.term.needs_focus = true;
+        }
+
+        let visible: HashSet<String> = self.term.visible().into_iter().map(|s| s.id).collect();
+        let shown: Vec<String> = self.term.groups.iter().flat_map(Group::shells).collect();
         for id in shown.iter().filter(|id| !visible.contains(*id)) {
             self.drop_pane(id, cx);
         }
+        self.term.follow_cwds();
         for (id, view) in self.term.views.clone() {
             let why = self.term.info(&id).and_then(sessions::ended);
             view.update(cx, |v, cx| {
@@ -155,36 +303,39 @@ impl Relay {
                 }
             });
         }
-        if !self.term.started {
-            self.term.started = true;
-            if self.term.tabs.is_empty() && self.term.pending.is_empty() {
-                let live = self.term.visible().into_iter().find(|s| s.status != Status::Exited);
-                match live {
-                    Some(s) => self.place(s.id, Place::NewTab, cx),
-                    None => self.open_session(Place::NewTab, String::new(), cx),
-                }
-                // RELAY_SPIKE_SPLITS=1 splits right then down at launch (for
-                // screenshots).
-                if std::env::var_os("RELAY_SPIKE_SPLITS").is_some() {
-                    cx.spawn(async move |this, cx| {
-                        for dir in [Dir::Row, Dir::Column] {
-                            cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
-                            if this.update(cx, |this, cx| this.split(dir, cx)).is_err() {
-                                return;
-                            }
-                        }
-                    })
-                    .detach();
-                }
-            }
-        }
         cx.notify();
     }
 
-    /// Asks the host for a session, to go at `place`.
-    fn open_session(&mut self, place: Place, name: String, cx: &mut Context<Self>) {
-        let Some(host) = &self.term.host else { return };
-        match host.create(term_proto::Options { name, ..Default::default() }) {
+    /// RELAY_SPIKE_SPLITS=1 splits right then down at launch (screenshots).
+    fn spike_splits(&mut self, cx: &mut Context<Self>) {
+        if std::env::var_os("RELAY_SPIKE_SPLITS").is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for dir in [Dir::Row, Dir::Column] {
+                cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                if this.update(cx, |this, cx| this.split(dir, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Asks the host for a shell, in the directory of the session it goes to.
+    fn open_shell(&mut self, place: Place, cx: &mut Context<Self>) {
+        let ws = &self.term;
+        let Some(host) = &ws.host else { return };
+        let (cwd, name) = match &place {
+            Place::NewGroup => (home(), String::new()),
+            Place::NewTab { group } => (ws.group(*group).map(|g| ws.groups[g].cwd.clone()).unwrap_or_else(home), String::new()),
+            Place::Split { target, .. } => (ws.locate(target).map(|(g, _)| ws.groups[g].cwd.clone()).unwrap_or_else(home), String::new()),
+            Place::Replace { old } => (
+                ws.locate(old).map(|(g, _)| ws.groups[g].cwd.clone()).unwrap_or_else(home),
+                ws.info(old).map(|s| s.name.clone()).unwrap_or_default(),
+            ),
+        };
+        match host.create(term_proto::Options { name, cwd, ..Default::default() }) {
             Ok(req) => {
                 self.term.pending.insert(req, place);
             }
@@ -199,72 +350,70 @@ impl Relay {
         let host = self.term.host.clone()?;
         let view = TerminalView::new(host, id.to_string(), cx);
         cx.subscribe(&view, |this, view, _: &Restart, cx| {
-            // The ended session goes; a new one with its name takes its pane.
+            // The ended shell goes; a new one takes its pane.
             let old = view.read(cx).id.clone();
-            let name = this.term.info(&old).map(|s| s.name.clone()).unwrap_or_default();
-            this.open_session(Place::Replace { old }, name, cx);
+            this.open_shell(Place::Replace { old }, cx);
         })
         .detach();
         self.term.views.insert(id.to_string(), view.clone());
         Some(view)
     }
 
-    /// Shows session `id` at `place` and focuses it.
+    /// Shows shell `id` at `place` and focuses it.
     fn place(&mut self, id: String, place: Place, cx: &mut Context<Self>) {
         if self.view_for(&id, cx).is_none() {
             return;
         }
         let ws = &mut self.term;
-        match place {
-            Place::Split { target, dir } if ws.tab_of(&target).is_some() => {
-                let i = ws.tab_of(&target).unwrap();
-                ws.tabs[i].root.split(&target, id.clone(), dir);
-                ws.tabs[i].focused = id;
-                ws.active = i;
+        let (g, t) = match place {
+            Place::Split { target, dir } if ws.locate(&target).is_some() => {
+                let (g, t) = ws.locate(&target).unwrap();
+                ws.groups[g].tabs[t].root.split(&target, id.clone(), dir);
+                (g, t)
             }
-            Place::Replace { old } if ws.tab_of(&old).is_some() => {
-                let i = ws.tab_of(&old).unwrap();
-                ws.tabs[i].root.replace(&old, &id);
-                ws.tabs[i].focused = id;
-                ws.active = i;
-                self.term.closing.insert(old.clone());
-                if let Some(h) = &self.term.host {
+            Place::Replace { old } if ws.locate(&old).is_some() => {
+                let (g, t) = ws.locate(&old).unwrap();
+                ws.groups[g].tabs[t].root.replace(&old, &id);
+                ws.closing.insert(old.clone());
+                if let Some(h) = &ws.host {
                     let _ = h.kill(&old);
                 }
-                if let Some(v) = self.term.views.remove(&old) {
+                if let Some(v) = ws.views.remove(&old) {
                     v.read(cx).release();
                 }
+                (g, t)
             }
-            _ => {
-                ws.tabs.push(Tab::new(id));
-                ws.active = ws.tabs.len() - 1;
+            Place::NewTab { group } if ws.group(group).is_some() => {
+                let g = ws.group(group).unwrap();
+                ws.groups[g].tabs.push(Tab::new(id.clone()));
+                (g, ws.groups[g].tabs.len() - 1)
             }
-        }
-        self.term.needs_focus = true;
+            Place::Split { .. } | Place::Replace { .. } | Place::NewTab { .. } if !ws.groups.is_empty() => {
+                let g = ws.active.min(ws.groups.len() - 1);
+                ws.groups[g].tabs.push(Tab::new(id.clone()));
+                (g, ws.groups[g].tabs.len() - 1)
+            }
+            _ => (ws.new_group(home(), id.clone()), 0),
+        };
+        ws.groups[g].tabs[t].focused = id;
+        ws.groups[g].active = t;
+        ws.active = g;
+        ws.needs_focus = true;
         cx.notify();
     }
 
-    /// Takes a session's pane out of its tab (a tab left empty goes) and
-    /// drops its view. The session itself is untouched.
+    /// Takes a shell's pane out and drops its view; the shell is untouched.
     fn drop_pane(&mut self, id: &str, cx: &mut Context<Self>) {
-        let ws = &mut self.term;
-        if let Some(i) = ws.tab_of(id) {
-            if !ws.tabs[i].remove(id) {
-                ws.tabs.remove(i);
-                if ws.active > i || ws.active >= ws.tabs.len() {
-                    ws.active = ws.active.saturating_sub(1);
-                }
-            }
-            ws.needs_focus = true;
-        }
-        if let Some(v) = ws.views.remove(id) {
+        self.term.remove_shell(id);
+        self.term.needs_focus = true;
+        if let Some(v) = self.term.views.remove(id) {
             v.read(cx).release();
         }
         cx.notify();
     }
 
-    /// Closes a session: its pane goes now, the shell is hung up.
-    pub(crate) fn close_session(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Closes a shell: its pane goes now, the shell is hung up.
+    pub(crate) fn close_shell(&mut self, id: &str, cx: &mut Context<Self>) {
         self.term.closing.insert(id.to_string());
         if let Some(h) = &self.term.host {
             let _ = h.kill(id);
@@ -272,24 +421,54 @@ impl Relay {
         self.drop_pane(id, cx);
     }
 
-    /// The pane that has focus is where new splits go; keep it current.
-    pub(crate) fn sync_terminal_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route != Route::Terminal {
-            return;
-        }
-        if std::mem::take(&mut self.term.needs_focus) {
-            self.focus_terminal(window, cx);
-            return;
-        }
-        let ws = &mut self.term;
-        if let Some(tab) = ws.tabs.get_mut(ws.active) {
-            if let Some(id) = tab.root.panes().into_iter().find(|id| ws.views.get(id).is_some_and(|v| v.read(cx).focus.is_focused(window))) {
-                tab.focused = id;
+    /// Closes a session: every shell in it.
+    pub(crate) fn close_group(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(g) = self.term.group(id) {
+            for shell in self.term.groups[g].shells() {
+                self.close_shell(&shell, cx);
             }
         }
     }
 
-    /// Focuses the active pane; false when there's none.
+    /// Sets the shown session's directory: its new tabs start there.
+    pub(crate) fn set_session_dir(&mut self, dir: String, cx: &mut Context<Self>) {
+        let Some(g) = self.term.groups.get_mut(self.term.active) else { return };
+        g.cwd = dir.clone();
+        let name = sessions::group_name(&dir);
+        self.toast(format!("New tabs in {name} start in {}", sessions::tilde(&dir)), false, false, cx);
+    }
+
+    /// Each frame: apply a pending focus, note which pane has focus, and
+    /// hand a changed layout to the host.
+    pub(crate) fn sync_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route == Route::Terminal {
+            if std::mem::take(&mut self.term.needs_focus) {
+                self.focus_terminal(window, cx);
+            } else {
+                let ws = &mut self.term;
+                if let Some(g) = ws.groups.get_mut(ws.active) {
+                    if let Some(tab) = g.tabs.get_mut(g.active) {
+                        let has_focus = |id: &String| ws.views.get(id).is_some_and(|v| v.read(cx).focus.is_focused(window));
+                        if let Some(id) = tab.root.panes().into_iter().find(has_focus) {
+                            tab.focused = id;
+                        }
+                    }
+                }
+            }
+        }
+        if self.term.started {
+            let saved = self.term.saved();
+            let text = saved.to_string();
+            if text != self.term.sent {
+                if let Some(h) = &self.term.host {
+                    let _ = h.set_layout(saved);
+                }
+                self.term.sent = text;
+            }
+        }
+    }
+
+    /// Focuses the shown pane; false when there's none.
     pub(crate) fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.term.focused().and_then(|id| self.term.views.get(&id).cloned()) {
             Some(v) => {
@@ -303,57 +482,80 @@ impl Relay {
         }
     }
 
-    fn select_tab(&mut self, i: usize, cx: &mut Context<Self>) {
-        if i < self.term.tabs.len() {
-            self.term.active = i;
-            self.term.needs_focus = true;
-            cx.notify();
+    fn select(&mut self, group: usize, tab: Option<usize>, cx: &mut Context<Self>) {
+        let ws = &mut self.term;
+        let Some(g) = ws.groups.get_mut(group) else { return };
+        if let Some(t) = tab.filter(|t| *t < g.tabs.len()) {
+            g.active = t;
         }
+        ws.active = group;
+        ws.needs_focus = true;
+        cx.notify();
     }
 
-    fn focus_pane(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(i) = self.term.tab_of(id) {
-            self.term.tabs[i].focused = id.to_string();
-            self.select_tab(i, cx);
+    fn focus_shell(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some((g, t)) = self.term.locate(id) {
+            self.term.groups[g].tabs[t].focused = id.to_string();
+            self.select(g, Some(t), cx);
         }
     }
 
     // ---- Actions ----
 
-    /// ⌘T: a new tab with a new session.
+    /// ⌘N: a new session, in the home folder.
+    pub(crate) fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route != Route::Terminal {
+            self.go(Route::Terminal, window, cx);
+        }
+        self.open_shell(Place::NewGroup, cx);
+    }
+
+    /// ⌘T: a new tab in the shown session, in its directory.
     pub(crate) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.route != Route::Terminal {
             self.go(Route::Terminal, window, cx);
         }
-        self.open_session(Place::NewTab, String::new(), cx);
+        match self.term.current().map(|g| g.id) {
+            Some(group) => self.open_shell(Place::NewTab { group }, cx),
+            None => self.open_shell(Place::NewGroup, cx),
+        }
     }
 
-    /// ⌘D / ⌘⇧D: a new session beside the focused pane.
+    /// ⌘D / ⌘⇧D: a new pane beside the focused one.
     pub(crate) fn split(&mut self, dir: Dir, cx: &mut Context<Self>) {
         if self.route != Route::Terminal {
             return;
         }
         match self.term.focused() {
-            Some(target) => self.open_session(Place::Split { target, dir }, String::new(), cx),
-            None => self.open_session(Place::NewTab, String::new(), cx),
+            Some(target) => self.open_shell(Place::Split { target, dir }, cx),
+            None => self.open_shell(Place::NewGroup, cx),
         }
     }
 
-    /// ⌘W: closes the focused pane's session. Only in the terminal, so it
-    /// can't close the window (and quit Relay) by surprise elsewhere.
+    /// ⌘W: closes the focused pane. Only in the terminal, so it can't close
+    /// the window (and quit Relay) by surprise elsewhere.
     pub(crate) fn close_pane(&mut self, cx: &mut Context<Self>) {
         if self.route != Route::Terminal {
             return;
         }
         if let Some(id) = self.term.focused() {
-            self.close_session(&id, cx);
+            self.close_shell(&id, cx);
         }
     }
 
     pub(crate) fn step_tab(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.term.tabs.len() as isize;
+        let Some(g) = self.term.current() else { return };
+        let n = g.tabs.len() as isize;
         if self.route == Route::Terminal && n > 0 {
-            self.select_tab((self.term.active as isize + by).rem_euclid(n) as usize, cx);
+            let t = (g.active as isize + by).rem_euclid(n) as usize;
+            self.select(self.term.active, Some(t), cx);
+        }
+    }
+
+    pub(crate) fn step_group(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.term.groups.len() as isize;
+        if self.route == Route::Terminal && n > 0 {
+            self.select((self.term.active as isize + by).rem_euclid(n) as usize, None, cx);
         }
     }
 
@@ -361,38 +563,14 @@ impl Relay {
         if self.route != Route::Terminal {
             return;
         }
-        if let Some(next) = self.term.tabs.get(self.term.active).map(|t| t.step(by)) {
-            self.focus_pane(&next, cx);
+        let next = self.term.current().and_then(|g| g.tabs.get(g.active)).map(|t| t.step(by));
+        if let Some(next) = next {
+            self.focus_shell(&next, cx);
         }
     }
 
-    /// A click in the Sessions sidebar: a session in a tab is focused there;
-    /// one in the background takes the focused pane's place, and that
-    /// pane's session goes to the background.
-    pub(crate) fn pick_session(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.term.tab_of(&id).is_some() {
-            return self.focus_pane(&id, cx);
-        }
-        if self.view_for(&id, cx).is_none() {
-            return;
-        }
-        let ws = &mut self.term;
-        match ws.tabs.get_mut(ws.active) {
-            Some(tab) => {
-                let old = tab.focused.clone();
-                tab.root.replace(&old, &id);
-                tab.focused = id;
-                if let Some(v) = ws.views.remove(&old) {
-                    v.read(cx).release();
-                }
-            }
-            None => {
-                ws.tabs.push(Tab::new(id));
-                ws.active = ws.tabs.len() - 1;
-            }
-        }
-        ws.needs_focus = true;
-        cx.notify();
+    pub(crate) fn pick_group(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.select(i, None, cx);
     }
 
     // ---- Drawing ----
@@ -405,12 +583,14 @@ impl Relay {
                 .child(format!("Terminal failed to start: {}", self.term.error.clone().unwrap_or_default()))
                 .into_any_element();
         }
-        let body = match self.term.tabs.get(self.term.active) {
+        let body = match self.term.current().and_then(|g| g.tabs.get(g.active)) {
             Some(tab) => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .bg(rgb(terminal::BG))
+                .px(px(GAP))
+                .pb(px(GAP))
+                .bg(rgb(t::BG))
                 .child(self.node_view(&tab.root, &tab.focused, cx))
                 .into_any_element(),
             None => div()
@@ -420,9 +600,9 @@ impl Relay {
                 .items_center()
                 .justify_center()
                 .gap(px(6.))
-                .bg(rgb(terminal::BG))
+                .bg(rgb(t::BG))
                 .child(div().text_color(rgb(t::TEXT)).child("No sessions"))
-                .child(div().text_color(rgb(t::TEXT_DIM)).child("Press ⌘T or + for a new one."))
+                .child(div().text_color(rgb(t::TEXT_DIM)).child("Press ⌘N or + for a new one."))
                 .into_any_element(),
         };
         div()
@@ -434,36 +614,46 @@ impl Relay {
     }
 
     fn tabs_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tabs = self.term.tabs.iter().enumerate().map(|(i, tab)| {
-            let active = i == self.term.active;
-            let name = self.term.info(&tab.focused).map(|s| s.name.clone()).unwrap_or_else(|| "…".into());
-            let panes = tab.root.panes().len();
-            div()
-                .id(SharedString::from(format!("tab-{i}")))
-                .h_full()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(14.))
-                .border_b_2()
-                .cursor_pointer()
-                .border_color(rgb(if active { t::TEXT_STRONG } else { t::SIDEBAR }))
-                .text_color(rgb(if active { t::TEXT_STRONG } else { t::TEXT_MUTED }))
-                .when(!active, |d| d.hover(|d| d.text_color(rgb(t::TEXT_STRONG))))
-                .child(name)
-                .when(panes > 1, |d| {
-                    d.child(
+        let group = self.term.current();
+        let tabs: Vec<_> = group
+            .map(|g| {
+                g.tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tab)| {
+                        let active = i == g.active;
+                        let label = self.term.info(&tab.focused).map(sessions::tab_label).unwrap_or_else(|| "…".into());
+                        let panes = tab.root.panes().len();
+                        let group = self.term.active;
                         div()
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .bg(rgb(t::SURFACE))
-                            .text_size(px(11.))
-                            .text_color(rgb(t::TEXT_DIM))
-                            .child(format!("{panes} panes")),
-                    )
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_tab(i, cx)))
-        });
+                            .id(SharedString::from(format!("tab-{i}")))
+                            .h(px(30.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(12.))
+                            .rounded(px(t::R_CARD))
+                            .cursor_pointer()
+                            .when(active, |d| d.bg(rgb(t::SURFACE)).text_color(rgb(t::TEXT_STRONG)))
+                            .when(!active, |d| d.text_color(rgb(t::TEXT_MUTED)).hover(|d| d.bg(rgb(t::NAV_HOVER)).text_color(rgb(t::TEXT_STRONG))))
+                            .child(label)
+                            .when(panes > 1, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(6.))
+                                        .rounded(px(5.))
+                                        .bg(rgb(t::BORDER))
+                                        .text_size(px(11.))
+                                        .text_color(rgb(t::TEXT_MUTED))
+                                        .child(format!("{panes} panes")),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(group, Some(i), cx)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cwd = group.map(|g| sessions::tilde(&g.cwd)).unwrap_or_default();
         let button = |id: &'static str, glyph: &'static str, tip: &'static str| {
             div()
                 .id(id)
@@ -485,18 +675,25 @@ impl Relay {
             .flex_none()
             .flex()
             .items_center()
-            .bg(rgb(t::SIDEBAR))
-            .border_b_1()
-            .border_color(rgb(t::HAIRLINE))
-            .child(div().id("tabs").h_full().flex().overflow_x_scroll().children(tabs))
-            .child(button("new-tab", icon::PLUS, "New tab  ⌘T").ml(px(4.)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))))
+            .gap(px(4.))
+            .px(px(GAP + 2.))
+            .bg(rgb(t::BG))
+            .child(div().id("tabs").flex().gap(px(4.)).overflow_x_scroll().children(tabs))
+            .child(button("new-tab", icon::PLUS, "New tab  ⌘T").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))))
             .child(div().flex_1())
-            .child(button("split-right", icon::SPLIT_RIGHT, "Split right  ⌘D").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.split(Dir::Row, cx))))
             .child(
-                button("split-down", icon::SPLIT_DOWN, "Split down  ⌘⇧D")
-                    .mr(px(10.))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.split(Dir::Column, cx))),
+                div()
+                    .mr(px(8.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .font_family(terminal::FONT_FAMILY)
+                    .text_size(px(11.))
+                    .text_color(rgb(t::TEXT_DIM))
+                    .child(cwd),
             )
+            .child(button("split-right", icon::SPLIT_RIGHT, "Split right  ⌘D").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.split(Dir::Row, cx))))
+            .child(button("split-down", icon::SPLIT_DOWN, "Split down  ⌘⇧D").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.split(Dir::Column, cx))))
     }
 
     fn node_view(&self, node: &Node, focused: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -504,22 +701,9 @@ impl Relay {
             Node::Pane(id) => self.pane_view(id, id == focused, cx),
             Node::Split { dir, children, sizes } => {
                 let row = *dir == Dir::Row;
-                let mut d = div().size_full().flex().when(!row, |d| d.flex_col());
-                for (i, (child, share)) in children.iter().zip(sizes).enumerate() {
-                    if i > 0 {
-                        // A 5px gutter with a 1px line down its middle.
-                        let line = div().bg(rgb(t::BORDER));
-                        d = d.child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .justify_center()
-                                .items_center()
-                                .when(row, |g| g.w(px(5.)).h_full().child(line.w(px(1.)).h_full()))
-                                .when(!row, |g| g.h(px(5.)).w_full().flex_col().child(div().bg(rgb(t::BORDER)).h(px(1.)).w_full())),
-                        );
-                    }
-                    let mut cell = div().flex_basis(relative(0.)).min_w_0().min_h_0().overflow_hidden().flex();
+                let mut d = div().size_full().flex().gap(px(GAP)).when(!row, |d| d.flex_col());
+                for (child, share) in children.iter().zip(sizes) {
+                    let mut cell = div().flex_basis(relative(0.)).min_w_0().min_h_0().flex();
                     cell.style().flex_grow = Some(*share);
                     d = d.child(cell.child(self.node_view(child, focused, cx)));
                 }
@@ -531,29 +715,30 @@ impl Relay {
     fn pane_view(&self, id: &str, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.term.views.get(id).cloned() else { return div().into_any_element() };
         let info = self.term.info(id);
-        let name = info.map(|s| s.name.clone()).unwrap_or_default();
-        let process = info.map(sessions::subline).unwrap_or_default();
+        let label = info.map(sessions::tab_label).unwrap_or_default();
+        let cwd = info.map(|s| sessions::tilde(&s.cwd)).unwrap_or_default();
         let (pick, close) = (id.to_string(), id.to_string());
         div()
             .id(SharedString::from(format!("pane-{id}")))
             .size_full()
             .flex()
             .flex_col()
+            .rounded(px(PANE_RADIUS))
+            .overflow_hidden()
+            .bg(rgb(terminal::BG))
             .border_1()
-            .border_color(rgb(if focused { t::BORDER_STRONG } else { terminal::BG }))
+            .border_color(rgb(if focused { t::BORDER_STRONG } else { t::HAIRLINE }))
             .child(
                 div()
                     .id(SharedString::from(format!("pane-head-{id}")))
-                    .h(px(36.))
+                    .h(px(34.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .px(px(12.))
                     .bg(rgb(if focused { t::SURFACE } else { t::SIDEBAR }))
-                    .border_b_1()
-                    .border_color(rgb(t::HAIRLINE))
-                    .child(div().flex_none().text_color(rgb(if focused { t::TEXT_STRONG } else { t::TEXT_MUTED })).child(name))
+                    .child(div().flex_none().text_color(rgb(if focused { t::TEXT_STRONG } else { t::TEXT_MUTED })).child(label))
                     .child(
                         div()
                             .flex_1()
@@ -564,7 +749,7 @@ impl Relay {
                             .font_family(terminal::FONT_FAMILY)
                             .text_size(px(11.))
                             .text_color(rgb(t::TEXT_DIM))
-                            .child(process),
+                            .child(cwd),
                     )
                     .child(
                         div()
@@ -573,7 +758,7 @@ impl Relay {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(4.))
+                            .rounded(px(5.))
                             .cursor_pointer()
                             .text_color(rgb(t::TEXT_DIM))
                             .hover(|d| d.bg(rgb(t::BUTTON_HOVER)).text_color(rgb(t::TEXT_STRONG)))
@@ -583,12 +768,87 @@ impl Relay {
                             .tooltip(|_, cx| sessions::tooltip("Close  ⌘W", cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.close_session(&close, cx);
+                                this.close_shell(&close, cx);
                             })),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.focus_pane(&pick, cx))),
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.focus_shell(&pick, cx))),
             )
             .child(div().flex_1().min_h_0().child(view))
             .into_any_element()
+    }
+}
+
+/// Space between panes and around them.
+const GAP: f32 = 6.0;
+const PANE_RADIUS: f32 = 10.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(id: &str, cwd: &str) -> Info {
+        Info {
+            id: id.into(),
+            name: String::new(),
+            shell: "zsh".into(),
+            title: String::new(),
+            process: "zsh".into(),
+            cwd: cwd.into(),
+            status: Status::Idle,
+            exit_code: None,
+            signal: None,
+            cols: 80,
+            rows: 24,
+            created: 0,
+        }
+    }
+
+    fn ws(shells: &[(&str, &str)]) -> Workspace {
+        Workspace { sessions: shells.iter().map(|(id, cwd)| shell(id, cwd)).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_one_tab_session_follows_its_shell() {
+        let mut w = ws(&[("a", "/src"), ("b", "/tmp")]);
+        let g = w.new_group("/home".into(), "a".into());
+        w.follow_cwds();
+        assert_eq!(w.groups[g].cwd, "/src", "one tab: follows");
+        w.groups[g].tabs.push(Tab::new("b".into()));
+        w.groups[g].cwd = "/set".into();
+        w.follow_cwds();
+        assert_eq!(w.groups[g].cwd, "/set", "two tabs: stays where it was set");
+    }
+
+    #[test]
+    fn removing_the_last_shell_removes_the_tab_then_the_session() {
+        let mut w = ws(&[("a", ""), ("b", ""), ("c", "")]);
+        let g1 = w.new_group("/".into(), "a".into());
+        w.groups[g1].tabs.push(Tab::new("b".into()));
+        w.groups[g1].active = 1;
+        w.new_group("/".into(), "c".into());
+        w.active = 1;
+        w.remove_shell("b");
+        assert_eq!((w.groups[0].tabs.len(), w.groups[0].active), (1, 0));
+        w.remove_shell("c");
+        assert_eq!((w.groups.len(), w.active), (1, 0));
+        w.remove_shell("a");
+        assert!(w.groups.is_empty());
+    }
+
+    #[test]
+    fn restoring_drops_gone_shells_and_gathers_orphans() {
+        let mut old = ws(&[]);
+        let g = old.new_group("/src".into(), "a".into());
+        old.groups[g].tabs[0].root.split("a", "gone".into(), Dir::Row);
+        old.groups[g].tabs[0].focused = "gone".into();
+        old.groups[g].tabs.push(Tab::new("also-gone".into()));
+        let saved = old.saved();
+
+        let mut w = ws(&[("a", "/src"), ("stray", "/tmp")]);
+        w.restore(Some(saved));
+        assert_eq!(w.groups.len(), 2);
+        assert_eq!(w.groups[0].tabs, vec![Tab::new("a".into())], "gone panes and tabs pruned, focus moved");
+        assert_eq!((w.groups[1].cwd.as_str(), w.groups[1].shells()), ("/tmp", vec!["stray".to_string()]));
+        assert!(w.groups[1].id > w.groups[0].id, "ids keep counting");
     }
 }

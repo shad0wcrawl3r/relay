@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped when either side would misread the other. The UI restarts a host
 /// that answers with a different version (its sessions end).
-pub const VERSION: u32 = 1;
+/// 2: Info.cwd, SetLayout / Layout.
+pub const VERSION: u32 = 2;
 
 /// Larger frames are refused, so a bad peer can't make the other side
 /// allocate without limit.
@@ -158,6 +159,9 @@ pub struct Info {
     pub title: String,
     /// The foreground process; empty when unknown.
     pub process: String,
+    /// The shell's working directory; empty when unknown.
+    #[serde(default)]
+    pub cwd: String,
     pub status: Status,
     pub exit_code: Option<i32>,
     /// What ended the shell when it didn't exit by itself (a crash, a kill),
@@ -185,6 +189,10 @@ pub enum ToHost {
     Kill { id: String },
     /// Ends every session and the host (the user quit Relay).
     Shutdown,
+    /// The UI's own arrangement of sessions (tabs, splits), kept in memory
+    /// only and handed back on the next Hello, so it survives a UI crash.
+    /// The host doesn't read it.
+    SetLayout { layout: serde_json::Value },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -194,6 +202,8 @@ pub enum ToUi {
     Created { req: u64, info: Info },
     /// Every session; sent after Hello and whenever one changes.
     Sessions { sessions: Vec<Info> },
+    /// The last SetLayout, sent after Hello when there is one.
+    Layout { layout: serde_json::Value },
     Error { req: Option<u64>, message: String },
 }
 

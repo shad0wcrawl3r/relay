@@ -14,6 +14,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use term_proto::{Frame, Info, Options, ToHost, ToUi, VERSION};
 
 pub enum HostEvent {
+    /// The layout the last UI left (ToUi::Layout); comes before Sessions.
+    Layout(serde_json::Value),
     Sessions(Vec<Info>),
     Created { req: u64, info: Info },
     Error(String),
@@ -72,7 +74,11 @@ impl TermHost {
         match Frame::read_from(&mut r)? {
             Some(Frame::Control(b)) => match serde_json::from_slice::<ToUi>(&b)? {
                 ToUi::Hello { .. } => {}
-                ToUi::Error { message, .. } => bail!("relay-term-host: {message}"),
+                // An older host from an earlier build is still running with
+                // its shells; it ends with them.
+                ToUi::Error { .. } => bail!(
+                    "an older relay-term-host is still running. Quit it (pkill relay-term-host, which ends its shells) and start Relay again."
+                ),
                 _ => bail!("relay-term-host didn't say hello"),
             },
             _ => bail!("relay-term-host closed the connection"),
@@ -85,6 +91,7 @@ impl TermHost {
                     Frame::Snapshot { id, data } => HostEvent::Snapshot { id, data },
                     Frame::Control(b) => match serde_json::from_slice::<ToUi>(&b) {
                         Ok(ToUi::Sessions { sessions }) => HostEvent::Sessions(sessions),
+                        Ok(ToUi::Layout { layout }) => HostEvent::Layout(layout),
                         Ok(ToUi::Created { req, info }) => HostEvent::Created { req, info },
                         Ok(ToUi::Error { message, .. }) => HostEvent::Error(message),
                         Ok(ToUi::Hello { .. }) | Err(_) => continue,
@@ -130,6 +137,10 @@ impl TermHost {
     /// Hangs up a live session; removes an exited one.
     pub fn kill(&self, id: &str) -> Result<()> {
         self.send(Frame::control(&ToHost::Kill { id: id.into() }))
+    }
+
+    pub fn set_layout(&self, layout: serde_json::Value) -> Result<()> {
+        self.send(Frame::control(&ToHost::SetLayout { layout }))
     }
 
     /// The user quit Relay: every shell ends, and the host with them.
