@@ -126,7 +126,7 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   is left (a new shell starts only at launch).
 - **Sessions, tabs, panes, as tmux** (`native/src/workspace.rs`, layout tree
   in `layout.rs`, decided 2026-12-12): the sidebar lists sessions; each
-  session is a set of tabs along the top; each tab a tree of split panes,
+  session is a set of tabs (tags in its sidebar row); each tab a tree of split panes,
   each pane one host shell. A session has a working directory, and every tab
   and pane it opens starts there. It changes from ⌘K (type a path, "Choose
   the session's folder…", or "this pane's folder"), or by itself while the
@@ -136,10 +136,12 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   The terminal is styled after Rex (`theme::win`): sidebars and the tab bar sit
   on one window colour with no dividers, panes are slightly lighter cards
   (radius 12, gap 8) whose edge brightens when focused, and the selected
-  session or tab is a pill. A pane's header shows its glyph, process and
+  session is a pill. There's no tab bar: a session's tabs are tags in its
+  sidebar row (the current one brighter, the pane count beside it, + for a
+  new tab). A pane's header shows its glyph, process and
   folder; split and close show on the focused or hovered pane. The host reports each shell's cwd and
   keeps the UI's layout in memory (protocol v2), so a UI crash comes back to
-  the same sessions, tabs and splits. `RELAY_SPIKE_SPLITS=1` splits at launch.
+  the same sessions, tabs and splits. `RELAY_SPIKE_SPLITS=1` splits at launch; `=tabs` also opens a second tab and session.
 - **Still to do in step 3:** dragging gutters to resize, zoom, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the
   shell picker.
 

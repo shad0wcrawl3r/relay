@@ -1,7 +1,7 @@
 //! The terminal's Sessions sidebar (design/README.md, Terminal canvas), as
 //! tmux has them: each session is a set of tabs with its own directory. A
-//! row shows its name (the directory's), what's running and where it starts
-//! tabs; + makes one, × closes one with all its tabs.
+//! row shows its name (the directory's), what's running, and its tabs as
+//! tags; + makes a session or a tab, × closes a session with all its tabs.
 
 use gpui::{ClickEvent, Context, SharedString, div, prelude::*, px, rgb};
 use term_proto::{Info, Status};
@@ -117,18 +117,61 @@ impl Relay {
                 let gid = g.id;
                 let group: SharedString = format!("group-{gid}").into();
                 let chip = if color == t::TEXT_DIM { if active { win::MUTED } else { win::GLYPH } } else { color };
-                div()
-                    .id(SharedString::from(format!("group-{gid}")))
-                    .group(group.clone())
+                let tags: Vec<_> = g
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(ti, tab)| {
+                        let current = ti == g.active;
+                        let label = ws.info(&tab.focused).map(tab_label).unwrap_or_else(|| "…".into());
+                        let panes = tab.root.panes().len();
+                        div()
+                            .id(SharedString::from(format!("tag-{gid}-{ti}")))
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(7.))
+                            .rounded(px(5.))
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .when(current, |d| d.bg(rgb(win::TAG)).text_color(rgb(win::TITLE)))
+                            .when(!current, |d| d.bg(rgb(win::CHIP)).text_color(rgb(win::MUTED)).hover(|d| d.text_color(rgb(win::TITLE))))
+                            .child(label)
+                            .when(panes > 1, |d| d.child(div().text_color(rgb(win::DIM)).child(format!("{panes}"))))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.select(i, Some(ti), cx);
+                            }))
+                    })
+                    .collect();
+                let add = div()
+                    .id(SharedString::from(format!("tag-new-{gid}")))
+                    .h(px(20.))
+                    .w(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .font(t::icon_font())
+                    .text_size(px(9.))
+                    .text_color(rgb(win::GLYPH))
+                    .hover(|d| d.bg(rgb(win::CHIP)).text_color(rgb(win::TITLE)))
+                    .when(!active, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
+                    .child(icon::PLUS)
+                    .tooltip(|_, cx| tooltip("New tab  ⌘T", cx))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.select(i, None, cx);
+                        this.new_tab(window, cx);
+                    }));
+                let line = div()
+                    .relative()
                     .h(px(30.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(7.))
-                    .rounded(px(win::R_PILL))
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(rgb(win::PILL)))
-                    .when(!active, |d| d.hover(|d| d.bg(rgb(win::HOVER))))
                     .child(
                         div()
                             .size(px(18.))
@@ -170,26 +213,22 @@ impl Relay {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(rgb(if color == t::TEXT_DIM { win::DIM } else { color }))
-                            .group_hover(group.clone(), |d| d.invisible())
-                            .child(note),
-                    )
+                    // Tabs show as tags, so the note is only what's running or a crash.
+                    .when(color != t::TEXT_DIM, |d| {
+                        d.child(div().flex_none().text_size(px(11.)).text_color(rgb(color)).group_hover(group.clone(), |d| d.invisible()).child(note))
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("close-group-{gid}")))
                             .absolute()
-                            .right(px(6.))
+                            .right(px(-1.))
                             .size(px(18.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(5.))
                             .invisible()
-                            .group_hover(group, |d| d.visible())
+                            .group_hover(group.clone(), |d| d.visible())
                             .text_color(rgb(win::GLYPH))
                             .hover(|d| d.bg(rgb(win::CHIP)).text_color(rgb(win::TITLE)))
                             .font(t::icon_font())
@@ -200,8 +239,21 @@ impl Relay {
                                 cx.stop_propagation();
                                 this.close_group(gid, cx);
                             })),
-                    )
-                    .relative()
+                    );
+                div()
+                    .id(SharedString::from(format!("group-{gid}")))
+                    .group(group.clone())
+                    .flex()
+                    .flex_col()
+                    .px(px(7.))
+                    .pb(px(7.))
+                    .rounded(px(win::R_PILL))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(rgb(win::PILL)))
+                    .when(!active, |d| d.hover(|d| d.bg(rgb(win::HOVER))))
+                    .child(line)
+                    // Tags line up under the name: chip 18 + gap 8.
+                    .child(div().pl(px(26.)).flex().flex_wrap().gap(px(4.)).children(tags).child(add))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_group(i, cx)))
             })
             .collect();
@@ -213,7 +265,7 @@ impl Relay {
             .flex()
             .flex_col()
             .child(header)
-            .child(div().id("sessions").flex_1().overflow_y_scroll().px(px(8.)).flex().flex_col().gap(px(1.)).children(rows))
+            .child(div().id("sessions").flex_1().overflow_y_scroll().px(px(8.)).flex().flex_col().gap(px(2.)).children(rows))
             .child(
                 div()
                     .flex_none()

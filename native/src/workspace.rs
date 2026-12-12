@@ -306,18 +306,34 @@ impl Relay {
         cx.notify();
     }
 
-    /// RELAY_SPIKE_SPLITS=1 splits right then down at launch (screenshots).
+    /// RELAY_SPIKE_SPLITS=1 splits right then down at launch (screenshots);
+    /// =tabs also opens a second tab, then a second session with a tab.
     fn spike_splits(&mut self, cx: &mut Context<Self>) {
-        if std::env::var_os("RELAY_SPIKE_SPLITS").is_none() {
-            return;
-        }
+        let Some(mode) = std::env::var_os("RELAY_SPIKE_SPLITS") else { return };
+        let tabs = mode == "tabs";
         cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let wait = || executor.timer(std::time::Duration::from_millis(700));
             for dir in [Dir::Row, Dir::Column] {
-                cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                wait().await;
                 if this.update(cx, |this, cx| this.split(dir, cx)).is_err() {
                     return;
                 }
             }
+            if !tabs {
+                return;
+            }
+            let new_tab = |this: &mut Self, cx: &mut Context<Self>| {
+                if let Some(group) = this.term.current().map(|g| g.id) {
+                    this.open_shell(Place::NewTab { group }, cx);
+                }
+            };
+            wait().await;
+            this.update(cx, |this, cx| new_tab(this, cx)).ok();
+            wait().await;
+            this.update(cx, |this, cx| this.open_shell(Place::NewGroup, cx)).ok();
+            wait().await;
+            this.update(cx, |this, cx| new_tab(this, cx)).ok();
         })
         .detach();
     }
@@ -482,7 +498,7 @@ impl Relay {
         }
     }
 
-    fn select(&mut self, group: usize, tab: Option<usize>, cx: &mut Context<Self>) {
+    pub(crate) fn select(&mut self, group: usize, tab: Option<usize>, cx: &mut Context<Self>) {
         let ws = &mut self.term;
         let Some(g) = ws.groups.get_mut(group) else { return };
         if let Some(t) = tab.filter(|t| *t < g.tabs.len()) {
@@ -620,60 +636,8 @@ impl Relay {
             .size_full()
             .bg(rgb(win::BG))
             .child(self.sessions_view(cx))
-            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.tabs_header(cx)).child(body))
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col().pt(px(win::GAP)).child(body))
             .into_any_element()
-    }
-
-    fn tabs_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let group = self.term.current();
-        let tabs: Vec<_> = group
-            .map(|g| {
-                g.tabs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, tab)| {
-                        let active = i == g.active;
-                        let label = self.term.info(&tab.focused).map(sessions::tab_label).unwrap_or_else(|| "…".into());
-                        let panes = tab.root.panes().len();
-                        let group = self.term.active;
-                        div()
-                            .id(SharedString::from(format!("tab-{i}")))
-                            .h(px(28.))
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .pl(px(9.))
-                            .pr(px(11.))
-                            .rounded(px(win::R_PILL))
-                            .cursor_pointer()
-                            .when(active, |d| d.bg(rgb(win::PILL)).text_color(rgb(win::TITLE)))
-                            .when(!active, |d| d.text_color(rgb(win::MUTED)).hover(|d| d.bg(rgb(win::HOVER)).text_color(rgb(win::TITLE))))
-                            .child(
-                                div()
-                                    .font(t::icon_font())
-                                    .text_size(px(12.))
-                                    .text_color(rgb(if active { win::MUTED } else { win::GLYPH }))
-                                    .child(icon::TERMINAL),
-                            )
-                            .child(label)
-                            .when(panes > 1, |d| d.child(div().text_size(px(11.)).text_color(rgb(win::DIM)).child(format!("{panes}"))))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(group, Some(i), cx)))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        div()
-            .h(px(44.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .pr(px(win::GAP))
-            .child(div().id("tabs").flex().gap(px(2.)).overflow_x_scroll().children(tabs))
-            .child(
-                icon_button("new-tab", icon::PLUS, "New tab  ⌘T", 26.)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))),
-            )
     }
 
     fn node_view(&self, node: &Node, focused: &str, cx: &mut Context<Self>) -> AnyElement {

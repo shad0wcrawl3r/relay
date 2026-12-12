@@ -40,6 +40,8 @@ pub mod win {
     pub const HOVER: u32 = 0x1d1d21;
     /// The small square behind a row's glyph.
     pub const CHIP: u32 = 0x26262b;
+    /// A session's current tab, among its tags.
+    pub const TAG: u32 = 0x47474e;
     pub const TITLE: u32 = 0xd8d8dc;
     pub const MUTED: u32 = 0x9b9ba3;
     pub const DIM: u32 = 0x64646b;
