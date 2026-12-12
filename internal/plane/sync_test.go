@@ -78,7 +78,7 @@ func TestSyncBoardThenEnrich(t *testing.T) {
 
 	c := New()
 	c.auth.token = &Token{AccessToken: "tok", Workspace: "ws", Expiry: time.Now().Add(time.Hour)}
-	c.api = &client{auth: c.auth, bucket: newBucket(100, time.Millisecond)}
+	c.api = &client{auth: c.auth, bucket: newBucket(100, 0, time.Millisecond)}
 	// The display cache from the last run.
 	c.last = Snapshot{Connected: true, Workspace: "ws", Cached: true, SyncedAt: time.Now().Add(-time.Hour),
 		Projects: []Project{{ID: "p1", Items: []Item{{ID: "i1", ModuleIDs: []string{"old"}, CommentCount: 3}}}}}

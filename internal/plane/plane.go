@@ -215,7 +215,7 @@ func New() *Client {
 	a := &auth{}
 	return &Client{
 		auth:    a,
-		api:     &client{auth: a, bucket: newBucket(40, time.Second)},
+		api:     &client{auth: a, bucket: newBucket(bucketLimit, bucketReserve, bucketWindow)},
 		meta:    map[string]*meta{},
 		threads: map[string]thread{},
 		raw:     map[string]rawBoard{},
@@ -290,6 +290,7 @@ func (c *Client) Last() Snapshot {
 // over from the previous snapshot (the display cache at launch) until Enrich
 // runs. Metadata is refreshed when older than metaTTL or when force is set.
 func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {
+	ctx = Background(ctx) // opening an item or a write goes first
 	c.mu.Lock()
 	epoch := c.epoch
 	prev := itemsByID(c.last)
@@ -349,6 +350,7 @@ func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {
 // the last snapshot from the board pass's items, so it never shows items
 // Sync didn't. An error leaves the board as it was.
 func (c *Client) Enrich(ctx context.Context, force bool) (Snapshot, error) {
+	ctx = Background(ctx) // opening an item or a write goes first
 	c.mu.Lock()
 	epoch := c.epoch
 	snap := c.last

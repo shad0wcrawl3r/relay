@@ -86,11 +86,7 @@ func (c *client) do(ctx context.Context, method, path string, body, out any) err
 			if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
 				wait = time.Duration(s) * time.Second
 			}
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+			c.bucket.pause(wait)
 			continue
 		case resp.StatusCode >= 300:
 			// Don't echo bodies at length: they can carry item content.
@@ -267,39 +263,85 @@ type rawActivity struct {
 	ActorDetail *rawMember `json:"actor_detail"`
 }
 
-// bucket is a token bucket: burst `size`, refilled one token per `every`.
+// Plane allows 60 requests a minute per token. The bucket keeps to the same
+// rule with a margin: at most bucketLimit sends in any bucketWindow. Going
+// over draws 429s, and every call behind them waits out the retries.
+const (
+	bucketLimit   = 55
+	bucketWindow  = time.Minute
+	bucketReserve = 5
+)
+
+// bucket is a sliding-window limiter. Background calls (the sync) stop
+// `reserve` short of the limit, so opening an item or a write never queues
+// behind the sync.
 type bucket struct {
-	mu     sync.Mutex
-	tokens float64
-	size   float64
-	every  time.Duration
-	last   time.Time
+	mu      sync.Mutex
+	limit   int
+	reserve int
+	window  time.Duration
+	sent    []time.Time
+	paused  time.Time // after a 429, no one sends until then
 }
 
-func newBucket(size int, every time.Duration) *bucket {
-	return &bucket{tokens: float64(size), size: float64(size), every: every, last: time.Now()}
+func newBucket(limit, reserve int, window time.Duration) *bucket {
+	return &bucket{limit: limit, reserve: reserve, window: window}
+}
+
+type backgroundKey struct{}
+
+// Background marks ctx's Plane calls as background work, which yields to
+// calls the user is waiting on.
+func Background(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundKey{}, true)
+}
+
+func isBackground(ctx context.Context) bool {
+	b, _ := ctx.Value(backgroundKey{}).(bool)
+	return b
 }
 
 func (b *bucket) wait(ctx context.Context) error {
+	limit := b.limit
+	if isBackground(ctx) {
+		limit -= b.reserve
+	}
+	limit = max(limit, 1)
 	for {
 		b.mu.Lock()
 		now := time.Now()
-		b.tokens += float64(now.Sub(b.last)) / float64(b.every)
-		if b.tokens > b.size {
-			b.tokens = b.size
+		var need time.Duration
+		if now.Before(b.paused) {
+			need = b.paused.Sub(now)
+		} else {
+			i := 0
+			for i < len(b.sent) && now.Sub(b.sent[i]) >= b.window {
+				i++
+			}
+			b.sent = b.sent[i:]
+			if len(b.sent) < limit {
+				b.sent = append(b.sent, now)
+				b.mu.Unlock()
+				return nil
+			}
+			// Wait until enough of the window's sends have aged out.
+			need = b.sent[len(b.sent)-limit].Add(b.window).Sub(now)
 		}
-		b.last = now
-		if b.tokens >= 1 {
-			b.tokens--
-			b.mu.Unlock()
-			return nil
-		}
-		need := time.Duration((1 - b.tokens) * float64(b.every))
 		b.mu.Unlock()
 		select {
 		case <-time.After(need):
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+}
+
+// pause stops every caller until d has passed, after Plane answered 429:
+// sending more would only extend the penalty.
+func (b *bucket) pause(d time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if until := time.Now().Add(d); until.After(b.paused) {
+		b.paused = until
 	}
 }
