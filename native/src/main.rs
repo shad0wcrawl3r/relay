@@ -7,12 +7,14 @@
 
 mod core;
 mod html;
+mod palette;
 mod plane;
 mod sidebar;
 mod terminal;
 mod theme;
 mod timing;
 mod toast;
+mod ui;
 
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Menu, MenuItem,
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 use terminal::TerminalView;
 use theme as t;
 
-actions!(relay, [Quit, CloseWindow, ToggleSidebar, OpenSettings, SyncNow]);
+actions!(relay, [Quit, CloseWindow, ToggleSidebar, OpenSettings, SyncNow, OpenPalette]);
 
 pub const SIDEBAR_WIDTH: f32 = 220.0;
 pub const RAIL_WIDTH: f32 = 56.0;
@@ -94,6 +96,8 @@ pub struct Relay {
     plane: PlaneView,
     toasts: toast::Toasts,
     inbox_open: bool,
+    /// ⌘K, while open.
+    palette: Option<palette::Palette>,
     /// When G was pressed, for the G A chord.
     g_at: Option<Instant>,
 }
@@ -163,9 +167,14 @@ impl Relay {
             plane,
             toasts: Default::default(),
             inbox_open: false,
+            palette: None,
             g_at: None,
         };
         relay.go(route, window, cx);
+        // RELAY_SPIKE_PALETTE=1 opens ⌘K at launch (for screenshots).
+        if std::env::var_os("RELAY_SPIKE_PALETTE").is_some() {
+            relay.open_palette(window, cx);
+        }
         relay
     }
 
@@ -295,7 +304,9 @@ impl Relay {
         if m.platform || m.control || m.alt || m.function || event.is_held {
             return;
         }
-        if self.terminal.as_ref().is_some_and(|term| term.read(cx).focus_handle(cx).contains_focused(window, cx)) {
+        // Only when the frame itself has focus: not the terminal, an input
+        // or the palette.
+        if !self.focus.is_focused(window) {
             return;
         }
         let now = Instant::now();
@@ -654,6 +665,7 @@ impl Render for Relay {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &SyncNow, _, cx| this.sync_now(cx)))
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
             .capture_key_down(cx.listener(Self::quit_key))
             .on_key_down(cx.listener(Self::go_key))
             .relative()
@@ -666,6 +678,7 @@ impl Render for Relay {
             .child(self.sidebar(cx))
             .child(div().flex_1().h_full().overflow_hidden().child(self.main_view(cx)))
             .when(self.inbox_open, |d| d.child(self.inbox_view(cx)))
+            .children(self.palette_view(cx))
             .child(self.toasts_view(cx))
             .when(self.quit.hint_visible(Instant::now()), |d| {
                 d.child(
@@ -722,7 +735,9 @@ fn main() {
             KeyBinding::new("cmd-\\", ToggleSidebar, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
             KeyBinding::new("cmd-r", SyncNow, None),
+            KeyBinding::new("cmd-k", OpenPalette, None),
         ]);
+        ui::input::bind_keys(cx);
         cx.set_menus(vec![
             Menu {
                 name: "Relay".into(),
@@ -731,7 +746,11 @@ fn main() {
             },
             Menu {
                 name: "View".into(),
-                items: vec![MenuItem::action("Show or Hide the Sidebar", ToggleSidebar), MenuItem::action("Sync with Plane", SyncNow)],
+                items: vec![
+                    MenuItem::action("Quick Capture and Go To…", OpenPalette),
+                    MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
+                    MenuItem::action("Sync with Plane", SyncNow),
+                ],
                 disabled: false,
             },
         ]);

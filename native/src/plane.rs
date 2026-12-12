@@ -14,6 +14,8 @@ pub struct Snapshot {
     pub buffer_plan_error: String,
     /// RFC 3339; Go's zero time ("0001-…") before the first sync.
     pub synced_at: String,
+    /// The project ⌘K creates in (Settings → Plane), by ID.
+    pub capture_project: String,
     pub projects: Vec<Project>,
 }
 
@@ -40,6 +42,7 @@ pub struct State {
     pub name: String,
     pub color: String,
     pub group: String,
+    pub default: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -91,6 +94,30 @@ impl Project {
     /// Items not in a completed or cancelled state.
     pub fn open_count(&self) -> usize {
         self.items.iter().filter(|i| !self.state(&i.state_id).is_some_and(State::is_done)).count()
+    }
+
+    pub fn find_state(&self, name: &str) -> Option<&State> {
+        self.states.iter().find(|s| norm(&s.name) == norm(name))
+    }
+
+    pub fn default_state(&self) -> Option<&State> {
+        self.states
+            .iter()
+            .find(|s| s.default)
+            .or_else(|| ["backlog", "unstarted"].iter().find_map(|g| self.states.iter().find(|s| s.group == *g)))
+            .or(self.states.first())
+    }
+
+    /// An ideas project: one with an Idea state.
+    pub fn has_ideas(&self) -> bool {
+        self.find_state("Idea").is_some()
+    }
+
+    /// Where quick capture puts a new item: Idea in an ideas project, else
+    /// Backlog, else the default state.
+    pub fn capture_state(&self) -> Option<&State> {
+        let preferred = if self.has_ideas() { "Idea" } else { "Backlog" };
+        self.find_state(preferred).or_else(|| self.default_state())
     }
 
     /// The sidebar glyph: first letter on the project's palette colour.
@@ -315,6 +342,20 @@ mod tests {
         assert_eq!(picked.glyph().bg, 0x3b1220);
         assert_eq!(st("", "Needs Review", "").color(), 0xec4899);
         assert_eq!(State { name: "Odd".into(), color: "#123456".into(), ..Default::default() }.color(), 0x123456);
+    }
+
+    #[test]
+    fn capture_state_prefers_idea_then_backlog() {
+        let mut p = Project {
+            states: vec![st("t", "Todo", "unstarted"), st("b", "Backlog", "backlog"), st("i", "Idea", "backlog")],
+            ..Default::default()
+        };
+        assert_eq!(p.capture_state().unwrap().id, "i");
+        p.states.pop();
+        assert_eq!(p.capture_state().unwrap().id, "b");
+        p.states.pop();
+        p.states[0].default = true;
+        assert_eq!(p.capture_state().unwrap().id, "t");
     }
 
     #[test]
