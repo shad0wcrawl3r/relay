@@ -4022,10 +4022,12 @@ dependencies = [
  "foreign-types",
  "gpui",
  "gpui_platform",
+ "jiff",
  "libc",
  "scraper",
  "serde",
  "serde_json",
+ "ttf-parser",
 ]
 
 [[package]]

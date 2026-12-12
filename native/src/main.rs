@@ -1,27 +1,63 @@
-//! Spike: Relay on GPUI. Two views behind a sidebar: a terminal, and Plane
-//! items loaded through relay-core (Relay's Go backend, started as a child
-//! process) with their description HTML drawn natively. Without relay-core
-//! the Plane view shows a fixture.
+//! Relay on GPUI (design/gpui-migration.md). Step 2, the app frame: the
+//! sidebar and routes of the Wails app, its shortcuts, toasts and the
+//! notification inbox. The terminal runs here; Plane items load through
+//! relay-core (Relay's Go backend, started as a child process) with their
+//! description HTML drawn natively. Views not ported yet say which step
+//! brings them. Without relay-core the Plane views show a fixture.
 
 mod core;
 mod html;
 mod plane;
+mod sidebar;
 mod terminal;
+mod theme;
 mod timing;
+mod toast;
 
 use gpui::{
-    App, Bounds, KeyBinding, KeyDownEvent, Menu, MenuItem, actions, Context, Entity, Focusable, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Menu, MenuItem,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use std::sync::Arc;
 use terminal::TerminalView;
+use theme as t;
 
-actions!(relay, [Quit, CloseWindow]);
+actions!(relay, [Quit, CloseWindow, ToggleSidebar, OpenSettings, SyncNow]);
 
-pub const SIDEBAR_WIDTH: f32 = 200.0;
+pub const SIDEBAR_WIDTH: f32 = 220.0;
+pub const RAIL_WIDTH: f32 = 56.0;
+
+/// The views, as App.tsx's Route.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Route {
+    Attention,
+    Project(String),
+    Posts,
+    Buffer,
+    Timeline,
+    Terminal,
+    Settings,
+}
+
+impl Route {
+    /// The view for a single key, when nothing is being typed into
+    /// (lib/shortcuts.ts GO_KEYS).
+    fn for_key(key: &str) -> Option<Route> {
+        Some(match key {
+            "e" => Route::Posts,
+            "b" => Route::Buffer,
+            "l" => Route::Timeline,
+            "t" => Route::Terminal,
+            _ => return None,
+        })
+    }
+}
+
+/// G then A within this long goes to Attention.
+const CHORD: Duration = Duration::from_millis(1000);
 
 /// What a Plane description looks like (TipTap HTML), checklist included.
 pub const SAMPLE_ITEM_HTML: &str = r#"
@@ -47,25 +83,29 @@ ok  	github.com/shad0wcrawl3r/relay/internal/term	3.108s</code></pre>
 <p>Unsafe bits are dropped: <a href="javascript:alert(1)">not a link</a><script>alert(1)</script></p>
 "#;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Tab {
-    Terminal,
-    Item,
-}
-
-struct Relay {
-    tab: Tab,
+pub struct Relay {
+    route: Route,
+    /// The sidebar shows icons only (⌘\).
+    rail: bool,
+    focus: FocusHandle,
     terminal: Option<Entity<TerminalView>>,
     terminal_error: Option<String>,
     quit: QuitGuard,
     plane: PlaneView,
+    toasts: toast::Toasts,
+    inbox_open: bool,
+    /// When G was pressed, for the G A chord.
+    g_at: Option<Instant>,
 }
 
-/// The Plane tab: items from relay-core, or the fixture without it.
+/// Plane data from relay-core, or the fixture without it.
 struct PlaneView {
     core: Option<Arc<core::Core>>,
     core_error: Option<String>,
     snapshot: plane::Snapshot,
+    /// A sync the user asked for is running.
+    syncing: bool,
+    /// The current route's items.
     rows: Vec<plane::Row>,
     selected: Option<plane::Row>,
     /// The open item's description; the fixture when there's no core.
@@ -74,80 +114,59 @@ struct PlaneView {
     error: Option<String>,
 }
 
-/// ⌘Q quits only when held for a second or pressed twice, so a stray tap
-/// doesn't kill running shells. macOS doesn't reliably send key-up for ⌘
-/// combinations, so a hold is seen through key repeats instead.
-#[derive(Default)]
-struct QuitGuard {
-    /// When the current press began (the first, non-repeat key down).
-    pressed: Option<Instant>,
-    /// Hint shown until then.
-    hint_until: Option<Instant>,
-}
-
-const QUIT_HOLD: Duration = Duration::from_secs(1);
-const QUIT_AGAIN: Duration = Duration::from_millis(1000);
-const QUIT_HINT: Duration = Duration::from_millis(1500);
-
-impl QuitGuard {
-    /// Returns true when this key down should quit.
-    fn key_down(&mut self, held: bool, now: Instant) -> bool {
-        match (held, self.pressed) {
-            // Key repeat: quit once held long enough.
-            (true, Some(start)) => now.duration_since(start) >= QUIT_HOLD,
-            (true, None) => false,
-            // A fresh press soon after the last one.
-            (false, Some(start)) if now.duration_since(start) < QUIT_AGAIN => true,
-            (false, _) => {
-                self.pressed = Some(now);
-                self.hint_until = Some(now + QUIT_HINT);
-                false
-            }
-        }
-    }
-
-    fn hint_visible(&self, now: Instant) -> bool {
-        self.hint_until.is_some_and(|t| now < t)
-    }
-}
-
 impl Relay {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (terminal, terminal_error) = match TerminalView::spawn(window, cx) {
             Ok(t) => (Some(t), None),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
-        // RELAY_SPIKE_TAB=item opens on the Plane item (for screenshots).
-        let tab = match std::env::var("RELAY_SPIKE_TAB").as_deref() {
-            Ok("item") => Tab::Item,
-            _ => Tab::Terminal,
+        // RELAY_SPIKE_TAB=item opens on Attention (for screenshots).
+        let route = match std::env::var("RELAY_SPIKE_TAB").as_deref() {
+            Ok("item") => Route::Attention,
+            _ => Route::Terminal,
+        };
+        let empty = |core, core_error, blocks, loading| PlaneView {
+            core,
+            core_error,
+            snapshot: Default::default(),
+            syncing: false,
+            rows: vec![],
+            selected: None,
+            blocks,
+            loading,
+            error: None,
         };
         let plane = match core::Core::start() {
             Ok((core, events)) => {
                 Self::watch(core.clone(), events, cx);
-                PlaneView {
-                    core: Some(core),
-                    core_error: None,
-                    snapshot: Default::default(),
-                    rows: vec![],
-                    selected: None,
-                    blocks: vec![],
-                    loading: true,
-                    error: None,
+                empty(Some(core), None, vec![], true)
+            }
+            Err(e) => empty(None, Some(format!("{e:#}")), html::parse(SAMPLE_ITEM_HTML), false),
+        };
+        // "Synced 3m ago" moves on by itself.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(30)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
                 }
             }
-            Err(e) => PlaneView {
-                core: None,
-                core_error: Some(format!("{e:#}")),
-                snapshot: Default::default(),
-                rows: vec![],
-                selected: None,
-                blocks: html::parse(SAMPLE_ITEM_HTML),
-                loading: false,
-                error: None,
-            },
+        })
+        .detach();
+        let mut relay = Self {
+            route: Route::Terminal,
+            rail: false,
+            focus: cx.focus_handle(),
+            terminal,
+            terminal_error,
+            quit: QuitGuard::default(),
+            plane,
+            toasts: Default::default(),
+            inbox_open: false,
+            g_at: None,
         };
-        Self { tab, terminal, terminal_error, quit: QuitGuard::default(), plane }
+        relay.go(route, window, cx);
+        relay
     }
 
     /// Loads the snapshot, then follows "plane:snapshot" events.
@@ -158,7 +177,7 @@ impl Relay {
             crate::timing::mark("plane snapshot");
             let ok = this.update(cx, |this, cx| {
                 match snap {
-                    Ok(s) => this.set_snapshot(s),
+                    Ok(s) => this.set_snapshot(s, cx),
                     Err(e) => this.plane.error = Some(format!("{e:#}")),
                 }
                 this.plane.loading = false;
@@ -173,12 +192,7 @@ impl Relay {
                     _ => None,
                 };
                 let Some(snap) = snap else { continue };
-                if this.update(cx, |this, cx| {
-                    this.set_snapshot(snap);
-                    cx.notify();
-                })
-                .is_err()
-                {
+                if this.update(cx, |this, cx| this.set_snapshot(snap, cx)).is_err() {
                     break;
                 }
             }
@@ -186,9 +200,124 @@ impl Relay {
         .detach();
     }
 
-    fn set_snapshot(&mut self, snap: plane::Snapshot) {
-        self.plane.rows = snap.rows();
+    fn set_snapshot(&mut self, snap: plane::Snapshot, cx: &mut Context<Self>) {
+        // A sync that newly fails says so once; the sidebar keeps showing it.
+        if !snap.error.is_empty() && snap.error != self.plane.snapshot.error {
+            self.toast(format!("Plane sync failed: {}", snap.error), true, true, cx);
+        }
         self.plane.snapshot = snap;
+        self.refresh_rows();
+        cx.notify();
+    }
+
+    /// Recomputes the route's rows, keeping the open item if it's still there.
+    fn refresh_rows(&mut self) {
+        let snap = &self.plane.snapshot;
+        self.plane.rows = match &self.route {
+            Route::Attention => snap.attention_rows(&plane::today()),
+            Route::Project(id) => snap.rows(Some(id)),
+            _ => vec![],
+        };
+        if let Some(sel) = &self.plane.selected {
+            match self.plane.rows.iter().find(|r| r.item.id == sel.item.id) {
+                Some(r) => self.plane.selected = Some(r.clone()),
+                None if self.plane.core.is_some() => {
+                    self.plane.selected = None;
+                    self.plane.blocks.clear();
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route != route {
+            self.route = route;
+            self.refresh_rows();
+        }
+        self.inbox_open = false;
+        match (&self.route, &self.terminal) {
+            (Route::Terminal, Some(term)) => term.read(cx).focus_handle(cx).focus(window, cx),
+            _ => self.focus.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The projects as the sidebar lists them (1…9 follow this order).
+    fn projects(&self) -> &[plane::Project] {
+        &self.plane.snapshot.projects
+    }
+
+    fn sync_now(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        if self.plane.syncing || !self.plane.snapshot.connected {
+            return;
+        }
+        self.plane.syncing = true;
+        cx.notify();
+        let call = core.get::<plane::Snapshot>("PlaneService.SyncNow", vec![]);
+        cx.spawn(async move |this, cx| {
+            let snap = call.await;
+            this.update(cx, |this, cx| {
+                this.plane.syncing = false;
+                match snap {
+                    Ok(s) => this.set_snapshot(s, cx),
+                    Err(e) => this.toast(format!("Couldn't sync: {e:#}"), true, true, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows a toast; see toast::Toasts::push for `keep`.
+    fn toast(&mut self, text: impl Into<String>, error: bool, keep: bool, cx: &mut Context<Self>) {
+        let life = self.toasts.push(text, error, keep, Instant::now());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(life).await;
+            this.update(cx, |this, cx| {
+                if this.toasts.prune(Instant::now()) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Single-key navigation, when nothing is being typed into: the terminal
+    /// takes every key it can send, so these only reach here elsewhere.
+    fn go_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &event.keystroke;
+        let m = ks.modifiers;
+        if m.platform || m.control || m.alt || m.function || event.is_held {
+            return;
+        }
+        if self.terminal.as_ref().is_some_and(|term| term.read(cx).focus_handle(cx).contains_focused(window, cx)) {
+            return;
+        }
+        let now = Instant::now();
+        let chord = self.g_at.take().is_some_and(|at| now.duration_since(at) < CHORD);
+        let key = ks.key.as_str();
+        let route = match key {
+            "a" if chord => Some(Route::Attention),
+            "g" if !m.shift => {
+                self.g_at = Some(now);
+                None
+            }
+            _ if m.shift => None,
+            k if k.len() == 1 && ("1"..="9").contains(&k) && self.plane.snapshot.boards_on() => {
+                let i = k.parse::<usize>().unwrap() - 1;
+                self.projects().get(i).map(|p| Route::Project(p.id.clone()))
+            }
+            k => Route::for_key(k),
+        };
+        if let Some(r) = route {
+            cx.stop_propagation();
+            self.go(r, window, cx);
+        }
     }
 
     fn open(&mut self, row: plane::Row, cx: &mut Context<Self>) {
@@ -231,8 +360,8 @@ impl Relay {
             if let Err(e) = call.await {
                 this.update(cx, |this, cx| {
                     html::set_task(&mut this.plane.blocks, index, !checked);
-                    this.plane.error = Some(format!("Couldn't update the checklist: {e:#}"));
-                    cx.notify();
+                    // Not kept in the inbox: it names the item.
+                    this.toast(format!("Couldn't update the checklist: {e:#}"), true, false, cx);
                 })
                 .ok();
             }
@@ -240,27 +369,27 @@ impl Relay {
         .detach();
     }
 
-    fn nav(&self, tab: Tab, label: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.tab == tab;
-        div()
-            .id(label.clone())
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .cursor_pointer()
-            .when(active, |d| d.bg(rgb(0x27272a)).text_color(rgb(0xfafafa)))
-            .when(!active, |d| d.text_color(rgb(0xa1a1aa)).hover(|d| d.bg(rgb(0x18181b))))
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.tab = tab;
-                if let (Tab::Terminal, Some(t)) = (tab, &this.terminal) {
-                    t.read(cx).focus_handle(cx).focus(window, cx);
-                }
-                cx.notify();
-            }))
+    /// A view that hasn't moved to GPUI yet.
+    fn placeholder(&self, title: &str, step: &str) -> gpui::Div {
+        div().size_full().flex().items_center().justify_center().child(
+            div()
+                .max_w(px(420.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(20.))
+                .rounded(px(t::R_DIALOG))
+                .border_1()
+                .border_color(rgb(t::BORDER))
+                .bg(rgb(t::SURFACE))
+                .child(div().text_color(rgb(t::TEXT_STRONG)).text_size(px(15.)).child(title.to_string()))
+                .child(div().text_color(rgb(t::TEXT_MUTED)).child(format!(
+                    "Not in the native app yet: {step} brings it (design/gpui-migration.md §5). Use the Relay app for now."
+                ))),
+        )
     }
 
-    fn item_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn item_view(&self, title: String, empty: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = &self.plane;
         let list = div()
             .id("items")
@@ -269,22 +398,31 @@ impl Relay {
             .h_full()
             .overflow_y_scroll()
             .border_r_1()
-            .border_color(rgb(0x27272a))
+            .border_color(rgb(t::BORDER))
             .py(px(6.))
+            .child(
+                div()
+                    .px(px(18.))
+                    .pt(px(6.))
+                    .pb(px(8.))
+                    .text_color(rgb(t::TEXT_STRONG))
+                    .text_size(px(14.))
+                    .child(title),
+            )
             .when_some(p.core_error.as_ref(), |d, e| {
-                d.child(div().p(px(12.)).text_color(rgb(0xf87171)).text_size(px(12.)).child(format!(
+                d.child(div().p(px(12.)).text_color(rgb(t::DANGER)).text_size(px(12.)).child(format!(
                     "relay-core isn't running, so this is sample data. Build it with\n`go build -tags core -o native/target/debug/relay-core .`\n\n{e}"
                 )))
             })
             .when(p.core.is_some() && p.rows.is_empty(), |d| {
                 let msg = if p.loading {
                     "Loading…".to_string()
-                } else if !p.snapshot.connected {
+                } else if !p.snapshot.boards_on() {
                     "Plane isn't connected. Connect it in the Relay app first.".to_string()
                 } else {
-                    "No items.".to_string()
+                    empty.to_string()
                 };
-                d.child(div().p(px(12.)).text_color(rgb(0x71717a)).child(msg))
+                d.child(div().px(px(18.)).py(px(6.)).text_color(rgb(t::TEXT_DIM)).child(msg))
             })
             .children(p.rows.iter().enumerate().map(|(i, row)| {
                 let active = p.selected.as_ref().is_some_and(|s| s.item.id == row.item.id);
@@ -294,17 +432,26 @@ impl Relay {
                     .px(px(12.))
                     .py(px(7.))
                     .mx(px(6.))
-                    .rounded(px(6.))
+                    .rounded(px(t::R_BUTTON))
                     .cursor_pointer()
-                    .when(active, |d| d.bg(rgb(0x27272a)))
-                    .when(!active, |d| d.hover(|d| d.bg(rgb(0x18181b))))
+                    .when(active, |d| d.bg(rgb(t::NAV_ACTIVE)))
+                    .when(!active, |d| d.hover(|d| d.bg(rgb(t::NAV_HOVER))))
                     .on_click(cx.listener(move |this, _, _, cx| this.open(open.clone(), cx)))
                     .flex()
                     .gap(px(8.))
                     .items_center()
-                    .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(plane::color(&row.state.color))))
-                    .child(div().flex_none().w(px(76.)).text_color(rgb(0x71717a)).text_size(px(12.)).child(row.item.key.clone()))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(0xe4e4e7)).child(row.item.name.clone()))
+                    .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(row.state.color())))
+                    .child(div().flex_none().w(px(76.)).text_color(rgb(t::TEXT_DIM)).text_size(px(12.)).child(row.item.key.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(rgb(t::TEXT))
+                            .child(row.item.name.clone()),
+                    )
             }));
 
         let header = match &p.selected {
@@ -316,7 +463,7 @@ impl Relay {
                     h += &format!(" · checklist {done}/{total}");
                 }
                 if p.snapshot.cached {
-                    h += " · cached, read-only until the first sync";
+                    h += " · saved data, read-only until the first sync";
                 }
                 Some((h, row.item.name.clone()))
             }
@@ -339,21 +486,122 @@ impl Relay {
                     .flex_col()
                     .gap(px(14.))
                     .when_some(header, |d, (meta, title)| {
-                        d.child(div().text_color(rgb(0x71717a)).text_size(px(12.)).child(meta))
-                            .when(!title.is_empty(), |d| {
-                                d.child(div().text_size(px(20.)).line_height(px(28.)).text_color(rgb(0xfafafa)).child(title))
-                            })
+                        d.child(div().text_color(rgb(t::TEXT_DIM)).text_size(px(12.)).child(meta)).when(!title.is_empty(), |d| {
+                            d.child(div().text_size(px(20.)).line_height(px(28.)).text_color(rgb(t::TEXT_STRONG)).child(title))
+                        })
                     })
-                    .when_some(p.error.as_ref(), |d, e| d.child(div().text_color(rgb(0xf87171)).child(e.clone())))
-                    .when(p.loading && p.selected.is_some(), |d| d.child(div().text_color(rgb(0x71717a)).child("Loading…")))
-                    .when(p.selected.is_none() && p.core.is_some(), |d| {
-                        d.child(div().text_color(rgb(0x71717a)).child("Pick an item."))
+                    .when_some(p.error.as_ref(), |d, e| d.child(div().text_color(rgb(t::DANGER)).child(e.clone())))
+                    .when(p.loading && p.selected.is_some(), |d| d.child(div().text_color(rgb(t::TEXT_DIM)).child("Loading…")))
+                    .when(p.selected.is_none() && p.core.is_some() && !p.rows.is_empty(), |d| {
+                        d.child(div().text_color(rgb(t::TEXT_DIM)).child("Pick an item."))
                     })
                     .child(html::render(&p.blocks, "desc", cx, |this: &mut Relay, index, value, _, cx| {
                         this.toggle(index, value, cx);
                     })),
             );
         div().flex().size_full().child(list).child(detail)
+    }
+
+    fn main_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match &self.route {
+            Route::Terminal => match (&self.terminal, &self.terminal_error) {
+                (Some(term), _) => div().size_full().child(term.clone()).into_any_element(),
+                (None, e) => div()
+                    .p(px(20.))
+                    .text_color(rgb(t::DANGER))
+                    .child(format!("Terminal failed to start: {}", e.clone().unwrap_or_default()))
+                    .into_any_element(),
+            },
+            Route::Attention => self.item_view("Attention".into(), "Nothing needs you right now.", cx).into_any_element(),
+            Route::Project(id) => match self.projects().iter().find(|p| &p.id == id) {
+                Some(p) if p.locked => self
+                    .placeholder(&format!("{} is locked", p.name), "unlocking (step 4)")
+                    .into_any_element(),
+                Some(p) => self.item_view(p.name.clone(), "No items.", cx).into_any_element(),
+                None => self.placeholder("Project not found", "a later sync").into_any_element(),
+            },
+            Route::Posts => self.placeholder("Posts", "step 5, the editor and Dev.to,").into_any_element(),
+            Route::Buffer => self.placeholder("Buffer", "step 6").into_any_element(),
+            Route::Timeline => self.placeholder("Timeline", "step 6").into_any_element(),
+            Route::Settings => self.placeholder("Settings", "the rest of step 2").into_any_element(),
+        }
+    }
+
+    fn toasts_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .absolute()
+            .top(px(12.))
+            .right(px(12.))
+            .w(px(340.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(self.toasts.shown.iter().map(|toast| {
+                let id = toast.id;
+                div()
+                    .id(("toast", id as usize))
+                    .flex()
+                    .gap(px(10.))
+                    .items_start()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(t::R_CARD))
+                    .bg(rgb(t::SURFACE))
+                    .border_1()
+                    .border_color(rgb(if toast.error { 0x7f1d1d } else { t::BORDER_STRONG }))
+                    .text_color(rgb(if toast.error { 0xfca5a5 } else { t::TEXT }))
+                    .child(div().flex_1().min_w_0().child(toast.text.clone()))
+                    .child(
+                        div()
+                            .id(("toast-close", id as usize))
+                            .cursor_pointer()
+                            .font(t::icon_font())
+                            .text_color(rgb(t::TEXT_DIM))
+                            .hover(|d| d.text_color(rgb(t::TEXT_STRONG)))
+                            .child(t::icon::CLOSE)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toasts.dismiss(id);
+                                cx.notify();
+                            })),
+                    )
+            }))
+    }
+}
+
+/// ⌘Q quits only when held for a second or pressed twice, so a stray tap
+/// doesn't kill running shells. macOS doesn't reliably send key-up for ⌘
+/// combinations, so a hold is seen through key repeats instead.
+#[derive(Default)]
+struct QuitGuard {
+    /// When the current press began (the first, non-repeat key down).
+    pressed: Option<Instant>,
+    /// Hint shown until then.
+    hint_until: Option<Instant>,
+}
+
+const QUIT_HOLD: Duration = Duration::from_secs(1);
+const QUIT_AGAIN: Duration = Duration::from_millis(1000);
+const QUIT_HINT: Duration = Duration::from_millis(1500);
+
+impl QuitGuard {
+    /// Returns true when this key down should quit.
+    fn key_down(&mut self, held: bool, now: Instant) -> bool {
+        match (held, self.pressed) {
+            // Key repeat: quit once held long enough.
+            (true, Some(start)) => now.duration_since(start) >= QUIT_HOLD,
+            (true, None) => false,
+            // A fresh press soon after the last one.
+            (false, Some(start)) if now.duration_since(start) < QUIT_AGAIN => true,
+            (false, _) => {
+                self.pressed = Some(now);
+                self.hint_until = Some(now + QUIT_HINT);
+                false
+            }
+        }
+    }
+
+    fn hint_visible(&self, now: Instant) -> bool {
+        self.hint_until.is_some_and(|t| now < t)
     }
 }
 
@@ -396,51 +644,40 @@ impl Relay {
 impl Render for Relay {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         timing::mark("first frame");
-        let term_label: SharedString = self.terminal.as_ref().map(|t| t.read(cx).title()).unwrap_or("Terminal".into());
-        let main = match self.tab {
-            Tab::Terminal => match (&self.terminal, &self.terminal_error) {
-                (Some(t), _) => div().size_full().child(t.clone()),
-                (None, e) => div().p(px(20.)).text_color(rgb(0xf87171)).child(format!("Terminal failed to start: {}", e.clone().unwrap_or_default())),
-            },
-            Tab::Item => div().size_full().child(self.item_view(cx)),
-        };
         div()
+            .track_focus(&self.focus)
+            .key_context("Relay")
             .on_action(|_: &CloseWindow, window: &mut Window, _: &mut App| window.remove_window())
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.rail = !this.rail;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, window, cx)))
+            .on_action(cx.listener(|this, _: &SyncNow, _, cx| this.sync_now(cx)))
             .capture_key_down(cx.listener(Self::quit_key))
+            .on_key_down(cx.listener(Self::go_key))
             .relative()
             .flex()
             .size_full()
-            .bg(rgb(0x09090b))
-            .font_family(".SystemUIFont")
+            .bg(rgb(t::BG))
+            .font_family(t::UI_FONT)
             .text_size(px(13.))
-            .child(
-                div()
-                    .w(px(SIDEBAR_WIDTH))
-                    .flex_none()
-                    .h_full()
-                    .pt(px(12.))
-                    .px(px(8.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .border_r_1()
-                    .border_color(rgb(0x27272a))
-                    .child(div().px(px(10.)).pb(px(8.)).text_color(rgb(0x71717a)).text_size(px(11.)).child("RELAY · GPUI SPIKE"))
-                    .child(self.nav(Tab::Terminal, term_label, cx))
-                    .child(self.nav(Tab::Item, "Plane".into(), cx)),
-            )
-            .child(div().flex_1().h_full().overflow_hidden().child(main))
+            .text_color(rgb(t::TEXT))
+            .child(self.sidebar(cx))
+            .child(div().flex_1().h_full().overflow_hidden().child(self.main_view(cx)))
+            .when(self.inbox_open, |d| d.child(self.inbox_view(cx)))
+            .child(self.toasts_view(cx))
             .when(self.quit.hint_visible(Instant::now()), |d| {
                 d.child(
                     div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
                         div()
                             .px(px(14.))
                             .py(px(8.))
-                            .rounded(px(8.))
-                            .bg(rgb(0x27272a))
+                            .rounded(px(t::R_CARD))
+                            .bg(rgb(t::BORDER))
                             .border_1()
-                            .border_color(rgb(0x3f3f46))
-                            .text_color(rgb(0xe4e4e7))
+                            .border_color(rgb(t::BORDER_STRONG))
+                            .text_color(rgb(t::TEXT))
                             .child("Hold ⌘Q or press it again to quit"),
                     ),
                 )
@@ -471,20 +708,33 @@ fn main() {
     timing::mark("main");
     application().run(|cx: &mut App| {
         // Prompt and file-type icons (Powerline, Nerd Font glyphs) come from
-        // here; the terminal lists it as a fallback after the text font.
+        // here; the terminal lists it as a fallback after the text font, and
+        // the sidebar draws its icons with it.
         cx.text_system()
             .add_fonts(vec![std::borrow::Cow::Borrowed(terminal::SYMBOLS_FONT)])
             .expect("load symbols font");
-        // ⌘W is a key binding; ⌘Q is handled by Relay::quit_key (hold or
-        // press twice), so it is deliberately not bound: a binding would also
-        // become the menu item's key equivalent and quit on a single tap.
+        // ⌘Q is handled by Relay::quit_key (hold or press twice), so it is
+        // deliberately not bound: a binding would also become the menu item's
+        // key equivalent and quit on a single tap.
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-w", CloseWindow, None)]);
-        cx.set_menus(vec![Menu {
-            name: "Relay".into(),
-            items: vec![MenuItem::action("Quit Relay", Quit)],
-            disabled: false,
-        }]);
+        cx.bind_keys([
+            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("cmd-\\", ToggleSidebar, None),
+            KeyBinding::new("cmd-,", OpenSettings, None),
+            KeyBinding::new("cmd-r", SyncNow, None),
+        ]);
+        cx.set_menus(vec![
+            Menu {
+                name: "Relay".into(),
+                items: vec![MenuItem::action("Settings…", OpenSettings), MenuItem::separator(), MenuItem::action("Quit Relay", Quit)],
+                disabled: false,
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![MenuItem::action("Show or Hide the Sidebar", ToggleSidebar), MenuItem::action("Sync with Plane", SyncNow)],
+                disabled: false,
+            },
+        ]);
         #[cfg(target_os = "macos")]
         register_with_core_text(terminal::SYMBOLS_FONT);
         let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);

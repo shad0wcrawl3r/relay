@@ -127,6 +127,8 @@ impl TerminalView {
         Self { term, notifier, size, focus, title: None, exited: false, scroll_px: 0.0 }
     }
 
+    /// The shell's title; step 3 shows it on the session's tab.
+    #[allow(dead_code)]
     pub fn title(&self) -> SharedString {
         match (&self.title, self.exited) {
             (_, true) => "Terminal (exited)".into(),

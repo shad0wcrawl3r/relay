@@ -58,6 +58,26 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   - Fix before step 4: give user-initiated calls priority over the
     background sync, or pace the sync.
 
+### Step 2 progress (2026-12-12)
+
+- **Frame and routes.** The sidebar matches `Sidebar.tsx`: Attention with its
+  count, Timeline, the Plane projects (glyph colours, open counts, lock state),
+  Write, Run, Settings and the sync line. ⌘\ folds it to an icon rail.
+  Attention and each project list their items and open them in the native
+  drawer; views not ported yet say which step brings them.
+- **Shortcuts.** ⌘\, ⌘, (Settings), ⌘R (sync, through `PlaneService.SyncNow`),
+  and when not typing E/B/L/T, G A and 1…9, as `lib/shortcuts.ts`.
+- **Toasts and the inbox** (`native/src/toast.rs`): errors stay in an in-memory
+  inbox unless the caller says not to, as `Toaster.tsx`; a checklist failure
+  isn't kept because it names the item.
+- **Tokens** live in `native/src/theme.rs`. Icons are Nerd Font glyphs from the
+  bundled symbols font for now, drawn through a font fallback (naming it as the
+  family draws nothing); a test checks each one is in the font.
+- **The Plane rate limit** behind the 37 s `Detail` is fixed in Go (PR #82):
+  the sync keeps under Plane's limit and leaves room for calls the user waits on.
+- **Still to do in step 2:** the single-line text input, the command palette
+  (⌘K), Settings through the core, the ⌘? sheet, remembering the route.
+
 ## 3. UI toolkit: plain GPUI, our own components
 
 Decided 2026-12-11. Relay uses crates.io `gpui` only, with no third-party
