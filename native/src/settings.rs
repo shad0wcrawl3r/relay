@@ -40,6 +40,7 @@ pub struct SettingsView {
     pub saved: Value,
     pub fields: Vec<Field>,
     pub tmux_keys: bool,
+    pub close_on_exit: bool,
     /// The tmux config Relay found; empty when there's none.
     pub tmux_conf: String,
     pub saving: bool,
@@ -57,7 +58,14 @@ fn as_text(v: &Value) -> String {
 
 /// The SettingsInput Go's Save expects, from what Get sent and the edits.
 /// Secrets go back empty: Go keeps the saved ones.
-pub fn save_input(saved: &Value, edits: &[(&str, Kind, String)], tmux_keys: bool) -> Result<Value, String> {
+/// The checkboxes, which aren't text fields.
+#[derive(Clone, Copy)]
+pub struct Checks {
+    pub tmux_keys: bool,
+    pub close_on_exit: bool,
+}
+
+pub fn save_input(saved: &Value, edits: &[(&str, Kind, String)], checks: Checks) -> Result<Value, String> {
     let g = |k: &str| saved.get(k).cloned().unwrap_or(Value::Null);
     let mut input = json!({
         "planeBaseUrl": g("planeBaseUrl"),
@@ -71,7 +79,8 @@ pub fn save_input(saved: &Value, edits: &[(&str, Kind, String)], tmux_keys: bool
         "syncInterval": g("syncInterval"),
         "agentName": g("agentName"),
         "agentLabel": g("agentLabel"),
-        "terminalTmuxKeys": tmux_keys,
+        "terminalTmuxKeys": checks.tmux_keys,
+        "terminalCloseOnExit": checks.close_on_exit,
         "terminalShell": g("terminalShell"),
         "autoLockMinutes": g("autoLockMinutes"),
     });
@@ -142,6 +151,7 @@ impl Relay {
             .collect();
         SettingsView {
             tmux_keys: saved.get("terminalTmuxKeys").and_then(Value::as_bool).unwrap_or(false),
+            close_on_exit: saved.get("terminalCloseOnExit").and_then(Value::as_bool).unwrap_or(true),
             saved,
             fields,
             tmux_conf,
@@ -159,7 +169,8 @@ impl Relay {
     fn settings_dirty(&self, cx: &Context<Self>) -> bool {
         let Some(s) = &self.settings else { return false };
         let tmux = s.saved.get("terminalTmuxKeys").and_then(Value::as_bool).unwrap_or(false) != s.tmux_keys;
-        tmux || self
+        let close = s.saved.get("terminalCloseOnExit").and_then(Value::as_bool).unwrap_or(true) != s.close_on_exit;
+        tmux || close || self
             .settings_edits(cx)
             .iter()
             .any(|(k, _, text)| as_text(s.saved.get(*k).unwrap_or(&Value::Null)) != text.trim())
@@ -172,7 +183,7 @@ impl Relay {
         if s.saving {
             return;
         }
-        let input = match save_input(&s.saved, &edits, s.tmux_keys) {
+        let input = match save_input(&s.saved, &edits, Checks { tmux_keys: s.tmux_keys, close_on_exit: s.close_on_exit }) {
             Ok(v) => v,
             Err(e) => {
                 s.error = Some(e);
@@ -192,6 +203,7 @@ impl Relay {
                     let tmux_conf = this.settings.as_ref().map(|s| s.tmux_conf.clone()).unwrap_or_default();
                     match res {
                         Ok(v) => {
+                            this.apply_terminal_settings(&v);
                             this.settings = Some(this.settings_view(v, tmux_conf, window, cx));
                             this.toast("Settings saved", false, false, cx);
                         }
@@ -270,36 +282,24 @@ impl Relay {
         } else {
             "No tmux config found (~/.tmux.conf or ~/.config/tmux/tmux.conf). Relay uses tmux's default keys.".to_string()
         };
-        let on = s.tmux_keys;
-        let checkbox = div()
-            .id("tmux-keys")
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .when(has_conf, |d| d.cursor_pointer())
-            .when(!has_conf, |d| d.opacity(0.5))
-            .child(
-                div()
-                    .size(px(16.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(if on { 0x3b82f6 } else { t::BORDER_STRONG }))
-                    .when(on, |d| d.bg(rgb(0x3b82f6)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.))
-                    .text_color(rgb(t::TEXT_STRONG))
-                    .when(on, |d| d.child("✓")),
-            )
-            .child("Use my tmux config")
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if let Some(s) = this.settings.as_mut().filter(|_| has_conf) {
-                    s.tmux_keys = !s.tmux_keys;
-                    cx.notify();
-                }
-            }));
-        body = body.child(Self::row("tmux keybindings", tmux_hint, checkbox));
+        let tmux_box = checkbox("tmux-keys", "Use my tmux config", s.tmux_keys, has_conf).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if let Some(s) = this.settings.as_mut().filter(|_| has_conf) {
+                s.tmux_keys = !s.tmux_keys;
+                cx.notify();
+            }
+        }));
+        body = body.child(Self::row("tmux keybindings", tmux_hint, tmux_box));
+        let close = checkbox("close-on-exit", "Close a session when its shell exits", s.close_on_exit, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            if let Some(s) = this.settings.as_mut() {
+                s.close_on_exit = !s.close_on_exit;
+                cx.notify();
+            }
+        }));
+        body = body.child(Self::row(
+            "When a shell exits",
+            "Off keeps the session and its output until you close it. A shell that crashes is always kept.".to_string(),
+            close,
+        ));
 
         body = body.child(Self::section_title("Storage"));
         body = body.child(Self::row("Config file", "Settings live here; secrets are in the keychain.", div().text_color(rgb(t::TEXT_MUTED)).child(get("configPath"))));
@@ -358,6 +358,31 @@ impl Relay {
     }
 }
 
+fn checkbox(id: &'static str, label: &'static str, on: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .when(enabled, |d| d.cursor_pointer())
+        .when(!enabled, |d| d.opacity(0.5))
+        .child(
+            div()
+                .size(px(16.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(if on { 0x3b82f6 } else { t::BORDER_STRONG }))
+                .when(on, |d| d.bg(rgb(0x3b82f6)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .text_color(rgb(t::TEXT_STRONG))
+                .when(on, |d| d.child("✓")),
+        )
+        .child(label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,13 +399,14 @@ mod tests {
     #[test]
     fn save_sends_the_whole_form_with_secrets_blank() {
         let edits = [("syncInterval", Kind::Number(30), " 300 ".to_string()), ("agentName", Kind::Text, "Bot".to_string())];
-        let input = save_input(&saved(), &edits, true).unwrap();
+        let input = save_input(&saved(), &edits, Checks { tmux_keys: true, close_on_exit: false }).unwrap();
         assert_eq!(input["syncInterval"], 300);
         assert_eq!(input["agentName"], "Bot");
         assert_eq!(input["agentLabel"], "agent");
         assert_eq!(input["planeClientId"], "cid");
         assert_eq!(input["planeRedirectPort"], 4917);
         assert_eq!(input["terminalTmuxKeys"], true);
+        assert_eq!(input["terminalCloseOnExit"], false);
         // Blank means "keep the saved one" to Go; the UI never holds secrets.
         assert_eq!(input["planeSecret"], "");
         assert_eq!(input["devtoKey"], "");
@@ -389,7 +415,7 @@ mod tests {
     #[test]
     fn numbers_below_the_minimum_are_refused() {
         for bad in ["10", "abc", ""] {
-            let err = save_input(&saved(), &[("syncInterval", Kind::Number(30), bad.to_string())], false).unwrap_err();
+            let err = save_input(&saved(), &[("syncInterval", Kind::Number(30), bad.to_string())], Checks { tmux_keys: false, close_on_exit: true }).unwrap_err();
             assert!(err.starts_with("Sync every"), "{err}");
         }
     }

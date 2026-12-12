@@ -16,6 +16,7 @@ const BLUE: u32 = 0x60a5fa;
 /// blue, "idle", "done" green.
 pub fn meta(s: &Info) -> (String, u32) {
     match s.status {
+        Status::Exited if s.signal.is_some() => ("crashed".into(), t::DANGER),
         Status::Exited => match s.exit_code {
             Some(0) => ("done".into(), t::OK),
             Some(n) => (format!("exit {n}"), t::DANGER),
@@ -29,10 +30,29 @@ pub fn meta(s: &Info) -> (String, u32) {
 /// The mono line under the name: what's running, else the shell.
 pub fn subline(s: &Info) -> String {
     match s.status {
+        Status::Exited if s.signal.is_some() => s.signal.clone().unwrap_or_default(),
         Status::Running if !s.process.is_empty() => s.process.clone(),
         _ if !s.title.is_empty() => format!("{} · {}", s.shell, s.title),
         _ => s.shell.clone(),
     }
+}
+
+/// The note over an ended session's output.
+pub fn ended(s: &Info) -> Option<String> {
+    if s.status != Status::Exited {
+        return None;
+    }
+    Some(match (&s.signal, s.exit_code) {
+        (Some(sig), _) => format!("The shell crashed: {sig}"),
+        (None, Some(code)) => format!("The shell exited with code {code}"),
+        (None, None) => "The shell ended".into(),
+    })
+}
+
+/// Whether an ended session is removed: only a shell that exited by itself,
+/// and only when the user wants that. A crash keeps its output.
+pub fn remove_when_ended(s: &Info, close_on_exit: bool) -> bool {
+    s.status == Status::Exited && close_on_exit && s.signal.is_none()
 }
 
 /// "3 sessions · 1 running".
@@ -235,6 +255,7 @@ mod tests {
             process: if status == Status::Running { "vim".into() } else { "zsh".into() },
             status,
             exit_code: exit,
+            signal: None,
             cols: 80,
             rows: 24,
             created: 0,
@@ -251,6 +272,20 @@ mod tests {
         let list = [s("a", Status::Idle, None), s("b", Status::Running, None)];
         assert_eq!(summary(&list), "2 sessions · 1 running");
         assert_eq!(summary(&list[..1]), "1 session");
+    }
+
+    #[test]
+    fn a_crash_is_kept_and_an_exit_follows_the_setting() {
+        let quit = s("a", Status::Exited, Some(0));
+        let crash = Info { signal: Some("Segmentation fault: 11".into()), exit_code: None, ..quit.clone() };
+        assert!(remove_when_ended(&quit, true));
+        assert!(!remove_when_ended(&quit, false));
+        assert!(!remove_when_ended(&crash, true), "a crash keeps its output");
+        assert!(!remove_when_ended(&s("b", Status::Idle, None), true));
+        assert_eq!(meta(&crash), ("crashed".into(), t::DANGER));
+        assert_eq!(ended(&crash).unwrap(), "The shell crashed: Segmentation fault: 11");
+        assert_eq!(ended(&s("c", Status::Exited, Some(3))).unwrap(), "The shell exited with code 3");
+        assert_eq!(ended(&s("d", Status::Idle, None)), None);
     }
 
     #[test]

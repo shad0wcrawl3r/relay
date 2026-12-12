@@ -75,6 +75,9 @@ pub struct TerminalView {
     focus: FocusHandle,
     title: Option<String>,
     scroll_px: f32,
+    /// Why the shown session's shell ended, when it has and it's kept (the
+    /// setting is off, or it crashed). Its output stays; input is off.
+    pub ended: Option<String>,
     /// Width of everything left of the pane (sidebars), set by Relay.
     pub left: f32,
 }
@@ -109,7 +112,7 @@ impl TerminalView {
             .detach();
             let focus = cx.focus_handle();
             focus.focus(window, cx);
-            Self { term, parser: Processor::new(), host, id: None, size, focus, title: None, scroll_px: 0.0, left: 0.0 }
+            Self { term, parser: Processor::new(), host, id: None, size, focus, title: None, scroll_px: 0.0, ended: None, left: 0.0 }
         })
     }
 
@@ -123,6 +126,7 @@ impl TerminalView {
         }
         // A fresh parser: the old session may have stopped mid-sequence.
         self.parser = Processor::new();
+        self.ended = None;
         self.title = None;
         self.scroll_px = 0.0;
         let _ = self.host.resize(&id, self.size.cols as u16, self.size.lines as u16);
@@ -136,6 +140,7 @@ impl TerminalView {
         if let Some(old) = self.id.take() {
             let _ = self.host.detach(&old);
         }
+        self.ended = None;
         self.title = None;
         cx.notify();
     }
@@ -169,7 +174,7 @@ impl TerminalView {
     }
 
     fn send(&self, bytes: Vec<u8>) {
-        if let Some(id) = &self.id {
+        if let (Some(id), None) = (&self.id, &self.ended) {
             let _ = self.host.input(id, bytes);
         }
     }
@@ -195,6 +200,13 @@ impl TerminalView {
                     }
                     self.write(bytes);
                 }
+            }
+            return;
+        }
+        if self.ended.is_some() {
+            if ks.key == "enter" {
+                cx.stop_propagation();
+                cx.emit(Restart);
             }
             return;
         }
@@ -239,6 +251,11 @@ impl TerminalView {
         }
     }
 }
+
+/// Enter in an ended session: start it again.
+pub struct Restart;
+
+impl gpui::EventEmitter<Restart> for TerminalView {}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -290,6 +307,23 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .children(self.ended.clone().map(|why| {
+                div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .bg(rgb(0x18181b))
+                        .border_1()
+                        .border_color(rgb(0x3f3f46))
+                        .font_family(crate::theme::UI_FONT)
+                        .text_size(px(12.))
+                        .child(div().text_color(rgb(0xe4e4e7)).child(why))
+                        .child(div().text_color(rgb(0x71717a)).child("Enter to restart · ⌘W to close")),
+                )
+            }))
     }
 }
 

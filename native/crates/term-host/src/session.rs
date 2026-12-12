@@ -59,6 +59,7 @@ struct Inner {
     process: String,
     exited: bool,
     exit_code: Option<i32>,
+    signal: Option<String>,
     /// Clients attached to this session.
     subs: Vec<Arc<Client>>,
 }
@@ -170,6 +171,7 @@ impl Session {
                 process: String::new(),
                 exited: false,
                 exit_code: None,
+                signal: None,
                 subs: vec![],
             }),
         });
@@ -179,8 +181,13 @@ impl Session {
         std::thread::spawn(move || pump.pump(reader, pump_hub));
         let waiter = s.clone();
         std::thread::spawn(move || {
-            let code = child.wait().map(|st| st.exit_code() as i32).ok();
-            waiter.exited(code, &hub);
+            match child.wait() {
+                Ok(st) => match st.signal() {
+                    Some(sig) => waiter.exited(None, Some(sig.to_string()), &hub),
+                    None => waiter.exited(Some(st.exit_code() as i32), None, &hub),
+                },
+                Err(_) => waiter.exited(None, None, &hub),
+            }
         });
         Ok(s)
     }
@@ -190,7 +197,12 @@ impl Session {
         let mut title = None;
         loop {
             let n = match reader.read(&mut buf) {
-                Ok(0) | Err(_) => return,
+                Ok(0) | Err(_) => {
+                    // Everything the shell wrote has been sent; attached UIs
+                    // keep the screen, and reattaching gets a snapshot.
+                    self.inner.lock().unwrap().subs.clear();
+                    return;
+                }
                 Ok(n) => n,
             };
             let chunk = &buf[..n];
@@ -209,12 +221,12 @@ impl Session {
         }
     }
 
-    fn exited(&self, code: Option<i32>, hub: &Hub) {
+    fn exited(&self, code: Option<i32>, signal: Option<String>, hub: &Hub) {
         let mut inner = self.inner.lock().unwrap();
         inner.exited = true;
         inner.exit_code = code;
+        inner.signal = signal;
         inner.process.clear();
-        inner.subs.clear();
         drop(inner);
         hub.changed();
     }
@@ -311,6 +323,7 @@ impl Session {
             process: inner.process.clone(),
             status,
             exit_code: inner.exit_code,
+            signal: inner.signal.clone(),
             cols: inner.size.cols,
             rows: inner.size.rows,
             created: self.created,

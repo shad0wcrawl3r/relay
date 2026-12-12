@@ -65,6 +65,7 @@ type Settings struct {
 	PostsDir             string `json:"postsDir"`
 	RedirectURI          string `json:"redirectUri"`
 	TerminalTmuxKeys     bool   `json:"terminalTmuxKeys"`
+	TerminalCloseOnExit  bool   `json:"terminalCloseOnExit"`
 	// TerminalShell is the shell for new sessions; empty uses the default.
 	TerminalShell   string `json:"terminalShell"`
 	AutoLockMinutes int    `json:"autoLockMinutes"`
@@ -86,6 +87,8 @@ type SettingsInput struct {
 	AgentName         string `json:"agentName"`
 	AgentLabel        string `json:"agentLabel"`
 	TerminalTmuxKeys  bool   `json:"terminalTmuxKeys"`
+	// TerminalCloseOnExit: nil keeps the saved value (the Wails form doesn't send it).
+	TerminalCloseOnExit *bool `json:"terminalCloseOnExit"`
 	// TerminalShell is the shell for new sessions; empty uses the default.
 	TerminalShell   string `json:"terminalShell"`
 	AutoLockMinutes int    `json:"autoLockMinutes"`
@@ -101,11 +104,12 @@ func (s *SettingsService) Get() Settings {
 		ConnectedSlug:  s.plane.client.Workspace(), DevtoKeySet: c.DevTo.APIKey != "", BufferInsightsKeySet: c.Buffer.InsightsKey != "",
 		SyncInterval: c.Sync.IntervalSeconds, AgentName: c.Agent.Name, AgentLabel: c.Agent.Label,
 		ConfigPath: config.Path(), PostsDir: s.posts.store.Dir,
-		RedirectURI:      "http://127.0.0.1:" + strconv.Itoa(c.Plane.RedirectPort) + "/oauth/callback",
-		TerminalTmuxKeys: c.Terminal.TmuxKeys,
-		TerminalShell:    usableShell(c.Terminal.Shell),
-		AutoLockMinutes:  c.Privacy.AutoLockMinutes,
-		SecretsFile:      secretsFile(),
+		RedirectURI:         "http://127.0.0.1:" + strconv.Itoa(c.Plane.RedirectPort) + "/oauth/callback",
+		TerminalTmuxKeys:    c.Terminal.TmuxKeys,
+		TerminalShell:       usableShell(c.Terminal.Shell),
+		TerminalCloseOnExit: c.Terminal.CloseOnExit,
+		AutoLockMinutes:     c.Privacy.AutoLockMinutes,
+		SecretsFile:         secretsFile(),
 	}
 }
 
@@ -151,6 +155,9 @@ func (s *SettingsService) Save(ctx context.Context, in SettingsInput) (Settings,
 		c.Agent.Name = in.AgentName
 		c.Agent.Label = in.AgentLabel
 		c.Terminal.TmuxKeys = in.TerminalTmuxKeys
+		if in.TerminalCloseOnExit != nil {
+			c.Terminal.CloseOnExit = *in.TerminalCloseOnExit
+		}
 		if in.TerminalShell == "" || term.Usable(in.TerminalShell) {
 			c.Terminal.Shell = in.TerminalShell
 		}

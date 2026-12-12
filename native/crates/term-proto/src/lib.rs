@@ -160,6 +160,10 @@ pub struct Info {
     pub process: String,
     pub status: Status,
     pub exit_code: Option<i32>,
+    /// What ended the shell when it didn't exit by itself (a crash, a kill),
+    /// as the OS words it: "Segmentation fault: 11".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
     pub cols: u16,
     pub rows: u16,
     /// Seconds since the Unix epoch.

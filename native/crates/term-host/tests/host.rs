@@ -181,3 +181,38 @@ fn the_socket_is_private() {
     assert_eq!(mode(&host.dir), 0o700);
     assert_eq!(mode(&host.dir.join("host.sock")), 0o600);
 }
+
+#[test]
+fn a_crash_is_told_apart_from_an_exit_and_keeps_its_output() {
+    let host = Host::start("crash");
+    let mut ui = host.connect();
+    let mut make = |ui: &mut Ui, req| {
+        ui.send(&ToHost::Create { req, options: Options { shell: "/bin/sh".into(), ..Default::default() } });
+        loop {
+            if let ToUi::Created { req: r, info } = ui.control() {
+                if r == req {
+                    return info.id;
+                }
+            }
+        }
+    };
+    let crash = make(&mut ui, 1);
+    let quits = make(&mut ui, 2);
+    ui.send(&ToHost::Attach { id: crash.clone() });
+    ui.input(&crash, b"echo before-$((2+3)); kill -SEGV $$\n");
+    ui.wait_for("before-5");
+    ui.input(&quits, b"exit 3\n");
+
+    let list = ui.sessions_until(|s| s.iter().all(|i| i.status == Status::Exited));
+    let get = |id: &str| list.iter().find(|i| i.id == id).unwrap().clone();
+    let (c, q) = (get(&crash), get(&quits));
+    assert!(c.signal.as_deref().is_some_and(|s| s.starts_with("Segmentation fault")), "{c:?}");
+    assert_eq!(c.exit_code, None);
+    assert_eq!((q.exit_code, q.signal), (Some(3), None));
+
+    // A UI that comes back later still gets what the crashed shell printed.
+    drop(ui);
+    let mut ui = host.connect();
+    ui.send(&ToHost::Attach { id: crash });
+    ui.wait_for("before-5");
+}

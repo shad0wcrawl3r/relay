@@ -38,6 +38,7 @@ func init() {
 	v.SetDefault("terminal.SHELL", "")
 	v.SetDefault("terminal.SCROLLBACK", 10000)
 	v.SetDefault("terminal.TMUX_KEYS", false)
+	v.SetDefault("terminal.CLOSE_ON_EXIT", true)
 	// Lockable Plane projects ("project:<IDENTIFIER>") and modules
 	// ("module:<id>"): hidden until the device owner unlocks them.
 	// Nothing is locked until the user picks it in Settings → Security & privacy.
@@ -135,6 +136,7 @@ func write(next Config) error {
 	v.Set("terminal.SHELL", next.Terminal.Shell)
 	v.Set("terminal.SCROLLBACK", next.Terminal.Scrollback)
 	v.Set("terminal.TMUX_KEYS", next.Terminal.TmuxKeys)
+	v.Set("terminal.CLOSE_ON_EXIT", next.Terminal.CloseOnExit)
 	v.Set("privacy.LOCKED", next.Privacy.Locked)
 	v.Set("privacy.AUTO_LOCK_MINUTES", next.Privacy.AutoLockMinutes)
 	v.Set("ai.PROVIDER", next.AI.Provider)
@@ -206,6 +208,9 @@ type Config struct {
 		Scrollback int    `mapstructure:"SCROLLBACK"`
 		// TmuxKeys reads prefix and bindings from the user's tmux config.
 		TmuxKeys bool `mapstructure:"TMUX_KEYS"`
+		// CloseOnExit removes a session whose shell exits (not one that
+		// crashed). Read by the native app's terminal.
+		CloseOnExit bool `mapstructure:"CLOSE_ON_EXIT"`
 	}
 	AI struct {
 		// Provider and Model are used for summaries; keys live in the keychain.

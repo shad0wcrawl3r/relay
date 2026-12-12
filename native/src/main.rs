@@ -109,6 +109,9 @@ pub struct Relay {
     /// The first sessions list has come: from then on, no session left
     /// means an empty pane, not a new shell.
     term_started: bool,
+    /// [terminal] CLOSE_ON_EXIT: a shell that exits is removed (a crashed
+    /// one never is). On until Settings says otherwise.
+    pub(crate) term_close_on_exit: bool,
     quit: QuitGuard,
     plane: PlaneView,
     toasts: toast::Toasts,
@@ -143,9 +146,9 @@ struct PlaneView {
     error: Option<String>,
 }
 
-/// The sessions to list: live ones the user hasn't closed.
+/// The sessions to list: all but the ones the user closed.
 fn visible(all: &[term_proto::Info], closing: &std::collections::HashSet<String>) -> Vec<term_proto::Info> {
-    all.iter().filter(|s| s.status != term_proto::Status::Exited && !closing.contains(&s.id)).cloned().collect()
+    all.iter().filter(|s| !closing.contains(&s.id)).cloned().collect()
 }
 
 impl Relay {
@@ -154,6 +157,17 @@ impl Relay {
             Ok((host, events)) => {
                 let host = Arc::new(host);
                 let view = TerminalView::new(host.clone(), window, cx);
+                cx.subscribe(&view, |this, view, _: &terminal::Restart, cx| {
+                    // The ended session goes; a new one with its name takes over.
+                    let Some(id) = view.read(cx).id.clone() else { return };
+                    let name = this.term_sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                    this.term_closing.insert(id.clone());
+                    if let Some(h) = &this.term_host {
+                        let _ = h.kill(&id);
+                    }
+                    this.new_session_named(name, cx);
+                })
+                .detach();
                 Self::watch_terminal(events, cx);
                 (Some(host), Some(view), None)
             }
@@ -178,6 +192,13 @@ impl Relay {
         let plane = match core::Core::start() {
             Ok((core, events)) => {
                 Self::watch(core.clone(), events, cx);
+                let get = core.get::<serde_json::Value>("SettingsService.Get", vec![]);
+                cx.spawn(async move |this, cx| {
+                    if let Ok(v) = get.await {
+                        this.update(cx, |this, _| this.apply_terminal_settings(&v)).ok();
+                    }
+                })
+                .detach();
                 empty(Some(core), None, vec![], true)
             }
             Err(e) => empty(None, Some(format!("{e:#}")), html::parse(SAMPLE_ITEM_HTML), false),
@@ -212,6 +233,7 @@ impl Relay {
             term_sessions: vec![],
             term_closing: Default::default(),
             term_started: false,
+            term_close_on_exit: true,
             quit: QuitGuard::default(),
             plane,
             toasts: Default::default(),
@@ -295,7 +317,7 @@ impl Relay {
         .detach();
     }
 
-    /// The sessions that are listed: not ended ones, nor ones being closed.
+    /// The sessions that are listed: not ones being closed.
     fn visible_sessions(&self) -> Vec<term_proto::Info> {
         visible(&self.term_sessions, &self.term_closing)
     }
@@ -304,24 +326,42 @@ impl Relay {
         self.terminal.as_ref().and_then(|v| v.read(cx).id.clone())
     }
 
-    /// A new sessions list. A shell that ended (`exit`, or closed) is
-    /// removed; the pane stays on its session, or moves to the nearest live
-    /// one when that went, or empties when none is left. At launch it
-    /// reattaches to a live shell (after a crash) or starts one.
+    /// A new sessions list. A closed session is removed once it ends, and
+    /// one whose shell exited by itself when the setting says so; a crashed
+    /// one stays with its output. The pane stays on its session, or moves to
+    /// the nearest live one when that went, or empties when none is left.
+    /// At launch it reattaches to a live shell (after a crash) or starts one.
     fn sessions_changed(&mut self, list: Vec<term_proto::Info>, cx: &mut Context<Self>) {
         use term_proto::Status;
         let Some(view) = self.terminal.clone() else { return };
         let old_visible = self.visible_sessions();
+        let close_on_exit = self.term_close_on_exit;
+        let gone: Vec<String> = list
+            .iter()
+            .filter(|s| s.status == Status::Exited && (self.term_closing.contains(&s.id) || sessions::remove_when_ended(s, close_on_exit)))
+            .map(|s| s.id.clone())
+            .collect();
         if let Some(h) = &self.term_host {
-            for s in list.iter().filter(|s| s.status == Status::Exited) {
-                let _ = h.kill(&s.id);
+            for id in &gone {
+                let _ = h.kill(id);
             }
         }
-        self.term_closing.retain(|id| list.iter().any(|s| &s.id == id && s.status != Status::Exited));
+        // Hidden now; the host's next list won't have them.
+        self.term_closing.extend(gone);
+        self.term_closing.retain(|id| list.iter().any(|s| &s.id == id));
         self.term_sessions = list;
         let visible = self.visible_sessions();
         let shown = view.read(cx).id.clone();
         let shown_live = shown.as_ref().is_some_and(|id| visible.iter().any(|s| &s.id == id));
+        if let Some(s) = shown.as_ref().and_then(|id| visible.iter().find(|s| &s.id == id)) {
+            let why = sessions::ended(s);
+            view.update(cx, |v, cx| {
+                if v.ended != why {
+                    v.ended = why;
+                    cx.notify();
+                }
+            });
+        }
         if !shown_live && self.term_pending.is_none() {
             match sessions::next_to_show(&old_visible, &visible, shown.as_deref()) {
                 Some(id) => view.update(cx, |v, cx| v.show(id, cx)),
@@ -393,8 +433,19 @@ impl Relay {
     }
 
     fn new_session(&mut self, cx: &mut Context<Self>) {
+        self.new_session_named(String::new(), cx);
+    }
+
+    /// Settings the terminal follows, from SettingsService.Get or Save.
+    pub(crate) fn apply_terminal_settings(&mut self, v: &serde_json::Value) {
+        if let Some(on) = v.get("terminalCloseOnExit").and_then(serde_json::Value::as_bool) {
+            self.term_close_on_exit = on;
+        }
+    }
+
+    fn new_session_named(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(host) = &self.term_host else { return };
-        let shell_opts = term_proto::Options::default();
+        let shell_opts = term_proto::Options { name, ..Default::default() };
         match host.create(shell_opts) {
             Ok(req) => self.term_pending = Some(req),
             Err(e) => self.toast(format!("Couldn't start a shell: {e:#}"), true, true, cx),
