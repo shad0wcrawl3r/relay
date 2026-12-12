@@ -17,7 +17,7 @@ pub const GROUPS: &[(&str, Option<&str>, &[(&str, &str)])] = &[
             ("⌘ \\", "Show or hide the sidebar"),
             ("⌘ ,", "Settings"),
             ("⌘ R", "Sync with Plane"),
-            ("⌘ W", "Close the window"),
+            ("⌘ ⇧ W", "Close the window"),
             ("⌘ Q", "Quit (hold, or press twice)"),
         ],
     ),
@@ -38,6 +38,7 @@ pub const GROUPS: &[(&str, Option<&str>, &[(&str, &str)])] = &[
         None,
         &[
             ("⌘ T", "New session"),
+            ("⌘ W", "Close the session"),
             ("⌘ ⇧ ]", "Next session"),
             ("⌘ ⇧ [", "Previous session"),
         ],

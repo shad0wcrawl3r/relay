@@ -74,7 +74,6 @@ pub struct TerminalView {
     size: TermSize,
     focus: FocusHandle,
     title: Option<String>,
-    pub exited: bool,
     scroll_px: f32,
     /// Width of everything left of the pane (sidebars), set by Relay.
     pub left: f32,
@@ -110,7 +109,7 @@ impl TerminalView {
             .detach();
             let focus = cx.focus_handle();
             focus.focus(window, cx);
-            Self { term, parser: Processor::new(), host, id: None, size, focus, title: None, exited: false, scroll_px: 0.0, left: 0.0 }
+            Self { term, parser: Processor::new(), host, id: None, size, focus, title: None, scroll_px: 0.0, left: 0.0 }
         })
     }
 
@@ -124,12 +123,20 @@ impl TerminalView {
         }
         // A fresh parser: the old session may have stopped mid-sequence.
         self.parser = Processor::new();
-        self.exited = false;
         self.title = None;
         self.scroll_px = 0.0;
         let _ = self.host.resize(&id, self.size.cols as u16, self.size.lines as u16);
         let _ = self.host.attach(&id);
         self.id = Some(id);
+        cx.notify();
+    }
+
+    /// Shows nothing: the last session went.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if let Some(old) = self.id.take() {
+            let _ = self.host.detach(&old);
+        }
+        self.title = None;
         cx.notify();
     }
 
@@ -145,10 +152,9 @@ impl TerminalView {
     /// The shell's title; step 3 shows it on the session's tab.
     #[allow(dead_code)]
     pub fn title(&self) -> SharedString {
-        match (&self.title, self.exited) {
-            (_, true) => "Terminal (exited)".into(),
-            (Some(t), _) => t.clone().into(),
-            (None, _) => "Terminal".into(),
+        match &self.title {
+            Some(t) => t.clone().into(),
+            None => "Terminal".into(),
         }
     }
 
@@ -163,15 +169,12 @@ impl TerminalView {
     }
 
     fn send(&self, bytes: Vec<u8>) {
-        if let (Some(id), false) = (&self.id, self.exited) {
+        if let Some(id) = &self.id {
             let _ = self.host.input(id, bytes);
         }
     }
 
     fn write(&mut self, bytes: Vec<u8>) {
-        if self.exited {
-            return;
-        }
         self.term.lock().scroll_display(Scroll::Bottom);
         self.send(bytes);
     }
@@ -192,13 +195,6 @@ impl TerminalView {
                     }
                     self.write(bytes);
                 }
-            }
-            return;
-        }
-        if self.exited {
-            if ks.key == "enter" {
-                cx.stop_propagation();
-                cx.emit(TerminalEvent::NewSession);
             }
             return;
         }
@@ -243,13 +239,6 @@ impl TerminalView {
         }
     }
 }
-
-pub enum TerminalEvent {
-    /// The shell exited and the user pressed Enter for a new one.
-    NewSession,
-}
-
-impl gpui::EventEmitter<TerminalEvent> for TerminalView {}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -301,28 +290,6 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
-            .when(self.exited, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(px(16.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .px(px(12.))
-                                .py(px(6.))
-                                .rounded(px(6.))
-                                .bg(rgb(0x18181b))
-                                .border_1()
-                                .border_color(rgb(0x3f3f46))
-                                .text_color(rgb(0xa1a1aa))
-                                .child("The shell exited. Press Enter for a new one."),
-                        ),
-                )
-            })
     }
 }
 

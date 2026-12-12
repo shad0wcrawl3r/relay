@@ -115,10 +115,11 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   carried on.
 - **Sessions sidebar** (`native/src/sessions.rs`, 248px as in the design):
   every session with a status dot, idle / running / done / exit N, and the
-  running process; click to show one, × to close (a live one is hung up and
-  hidden, then removed once it exits), + or ⌘T for a new one, ⌘⇧] / ⌘⇧[ to
-  step through them. Closing the shown session moves to the nearest live
-  one. Enter in an ended shell replaces it.
+  running process; click to show one, × or ⌘W to close (hung up and hidden,
+  removed once it exits), + or ⌘T for a new one, ⌘⇧] / ⌘⇧[ to step through
+  them; ⌘⇧W closes the window. A shell that ends (`exit`) is removed too.
+  The pane then moves to the nearest live session, or shows "No sessions"
+  when none is left (a new shell starts only at launch).
 - **Still to do in step 3:** tabs and splits, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the
   shell picker.
 
