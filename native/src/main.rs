@@ -14,6 +14,7 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod terminal;
+mod termhost;
 mod theme;
 mod timing;
 mod toast;
@@ -95,6 +96,10 @@ pub struct Relay {
     focus: FocusHandle,
     terminal: Option<Entity<TerminalView>>,
     terminal_error: Option<String>,
+    /// relay-term-host, which owns the shells.
+    term_host: Option<Arc<termhost::TermHost>>,
+    /// A session asked for and not yet made.
+    term_pending: Option<u64>,
     quit: QuitGuard,
     plane: PlaneView,
     toasts: toast::Toasts,
@@ -131,9 +136,18 @@ struct PlaneView {
 
 impl Relay {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (terminal, terminal_error) = match TerminalView::spawn(window, cx) {
-            Ok(t) => (Some(t), None),
-            Err(e) => (None, Some(format!("{e:#}"))),
+        let (term_host, terminal, terminal_error) = match termhost::TermHost::connect() {
+            Ok((host, events)) => {
+                let host = Arc::new(host);
+                let view = TerminalView::new(host.clone(), window, cx);
+                cx.subscribe(&view, |this, _, ev: &terminal::TerminalEvent, cx| match ev {
+                    terminal::TerminalEvent::NewSession => this.new_session(cx),
+                })
+                .detach();
+                Self::watch_terminal(events, cx);
+                (Some(host), Some(view), None)
+            }
+            Err(e) => (None, None, Some(format!("{e:#}"))),
         };
         // RELAY_SPIKE_TAB=item opens on Attention (for screenshots).
         let route = match std::env::var("RELAY_SPIKE_TAB").as_deref() {
@@ -168,12 +182,23 @@ impl Relay {
             }
         })
         .detach();
+        // Quitting (⌘Q, the menu, closing the window) ends the shells; a
+        // crash doesn't call this, so they survive one.
+        cx.on_app_quit(|this: &mut Relay, _| {
+            if let Some(h) = &this.term_host {
+                h.shutdown();
+            }
+            async {}
+        })
+        .detach();
         let mut relay = Self {
             route: Route::Terminal,
             rail: false,
             focus: cx.focus_handle(),
             terminal,
             terminal_error,
+            term_host,
+            term_pending: None,
             quit: QuitGuard::default(),
             plane,
             toasts: Default::default(),
@@ -212,6 +237,78 @@ impl Relay {
             relay.open_palette(window, cx);
         }
         relay
+    }
+
+    /// Routes relay-term-host's events to the pane. On the first sessions
+    /// list it reattaches to a live shell (one the last run left, after a
+    /// crash) or makes a new one.
+    fn watch_terminal(events: async_channel::Receiver<termhost::HostEvent>, cx: &mut Context<Self>) {
+        use termhost::HostEvent;
+        cx.spawn(async move |this, cx| {
+            while let Ok(ev) = events.recv().await {
+                let alive = this.update(cx, |this, cx| {
+                    let Some(view) = this.terminal.clone() else { return };
+                    match ev {
+                        HostEvent::Sessions(list) => {
+                            let shown = view.read(cx).id.clone();
+                            match shown {
+                                None if this.term_pending.is_none() => {
+                                    match list.iter().find(|s| s.status != term_proto::Status::Exited) {
+                                        Some(s) => view.update(cx, |v, cx| v.show(s.id.clone(), cx)),
+                                        None => this.new_session(cx),
+                                    }
+                                }
+                                Some(id) => {
+                                    let exited = list.iter().find(|s| s.id == id).is_none_or(|s| s.status == term_proto::Status::Exited);
+                                    view.update(cx, |v, cx| {
+                                        if v.exited != exited {
+                                            v.exited = exited;
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                                None => {}
+                            }
+                        }
+                        HostEvent::Created { req, info } if this.term_pending == Some(req) => {
+                            this.term_pending = None;
+                            view.update(cx, |v, cx| v.show(info.id, cx));
+                        }
+                        HostEvent::Created { .. } => {}
+                        HostEvent::Output { id, data } | HostEvent::Snapshot { id, data } => {
+                            view.update(cx, |v, cx| {
+                                if v.id.as_deref() == Some(id.as_str()) {
+                                    v.feed(&data, cx);
+                                }
+                            });
+                        }
+                        HostEvent::Error(e) => {
+                            this.term_pending = None;
+                            this.toast(format!("Terminal: {e}"), true, true, cx);
+                        }
+                        HostEvent::Closed => {
+                            this.terminal_error = Some("relay-term-host stopped. Restart Relay to get your terminal back.".into());
+                            this.terminal = None;
+                            this.term_host = None;
+                            cx.notify();
+                        }
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn new_session(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = &self.term_host else { return };
+        let shell_opts = term_proto::Options::default();
+        match host.create(shell_opts) {
+            Ok(req) => self.term_pending = Some(req),
+            Err(e) => self.toast(format!("Couldn't start a shell: {e:#}"), true, true, cx),
+        }
     }
 
     /// Loads the snapshot, then follows "plane:snapshot" events.

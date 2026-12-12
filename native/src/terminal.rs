@@ -1,18 +1,20 @@
-//! A terminal pane: alacritty_terminal does the PTY, parsing and grid; GPUI
-//! draws the visible grid as one styled text run per line.
+//! A terminal pane. The shell runs in relay-term-host (termhost.rs), which
+//! sends its output here; alacritty_terminal parses it into a grid that GPUI
+//! draws as one styled text run per line. This side's terminal answers the
+//! shell's queries; the host's headless one stays quiet.
 
 use std::ops::Range;
 use std::sync::Arc;
 
-use alacritty_terminal::event::{Event as TermEvent, EventListener, Notify, OnResize, WindowSize};
-use alacritty_terminal::event_loop::{EventLoop, Notifier};
+use crate::termhost::TermHost;
+
+use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, StdSyncHandler};
 use gpui::{
     Bounds, canvas, fill, point, size,
     App, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
@@ -65,66 +67,69 @@ impl EventListener for Listener {
 
 pub struct TerminalView {
     term: Arc<FairMutex<Term<Listener>>>,
-    notifier: Notifier,
+    parser: Processor<StdSyncHandler>,
+    host: Arc<TermHost>,
+    /// The session shown; None until the host has made or found one.
+    pub id: Option<String>,
     size: TermSize,
     focus: FocusHandle,
     title: Option<String>,
-    exited: bool,
+    pub exited: bool,
     scroll_px: f32,
 }
 
 impl TerminalView {
-    /// Starts a shell and returns its pane.
-    pub fn spawn(window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<Self>> {
+    /// A pane on the host; `show` picks its session.
+    pub fn new(host: Arc<TermHost>, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let (tx, rx) = async_channel::unbounded();
         let size = TermSize { cols: 80, lines: 24 };
-        let term = Term::new(Config::default(), &size, Listener(tx.clone()));
-        let term = Arc::new(FairMutex::new(term));
-
-        let mut opts = tty::Options::default();
-        opts.working_directory = std::env::var_os("HOME").map(Into::into);
-        opts.env.insert("TERM".into(), "xterm-256color".into());
-        opts.env.insert("COLORTERM".into(), "truecolor".into());
-        let pty = tty::new(&opts, window_size(size), 0)?;
-        let event_loop = EventLoop::new(term.clone(), Listener(tx), pty, false, false)?;
-        let notifier = Notifier(event_loop.channel());
-        event_loop.spawn();
-        Ok(cx.new(|cx| Self::attach(term, notifier, size, rx, window, cx)))
+        let term = Arc::new(FairMutex::new(Term::new(Config::default(), &size, Listener(tx))));
+        cx.new(|cx| {
+            // The terminal's events (answers to queries, the title) are
+            // handled once per burst.
+            cx.spawn(async move |this, cx| {
+                while let Ok(first) = rx.recv().await {
+                    let mut events = vec![first];
+                    while let Ok(more) = rx.try_recv() {
+                        events.push(more);
+                    }
+                    if this.update(cx, |view: &mut TerminalView, cx| {
+                        for e in events {
+                            view.handle(e);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            Self { term, parser: Processor::new(), host, id: None, size, focus, title: None, exited: false, scroll_px: 0.0 }
+        })
     }
 
-    fn attach(
-        term: Arc<FairMutex<Term<Listener>>>,
-        notifier: Notifier,
-        size: TermSize,
-        rx: async_channel::Receiver<TermEvent>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        // Terminal events arrive on the PTY thread; redraw on the UI thread,
-        // once per burst rather than once per event.
-        cx.spawn(async move |this, cx| {
-            while let Ok(first) = rx.recv().await {
-                crate::timing::mark("first shell output");
-                let mut events = vec![first];
-                while let Ok(more) = rx.try_recv() {
-                    events.push(more);
-                }
-                let alive = this.update(cx, |view, cx| {
-                    for event in events {
-                        view.handle(event);
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+    /// Shows a session: sizes it to this pane, then attaches. The host
+    /// answers with a snapshot (which starts with a reset) and live output.
+    pub fn show(&mut self, id: String, cx: &mut Context<Self>) {
+        self.exited = false;
+        self.title = None;
+        let _ = self.host.resize(&id, self.size.cols as u16, self.size.lines as u16);
+        let _ = self.host.attach(&id);
+        self.id = Some(id);
+        cx.notify();
+    }
 
-        let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        Self { term, notifier, size, focus, title: None, exited: false, scroll_px: 0.0 }
+    /// Output or a snapshot for the shown session.
+    pub fn feed(&mut self, data: &[u8], cx: &mut Context<Self>) {
+        crate::timing::mark("first shell output");
+        let mut term = self.term.lock();
+        self.parser.advance(&mut *term, data);
+        drop(term);
+        cx.notify();
     }
 
     /// The shell's title; step 3 shows it on the session's tab.
@@ -139,14 +144,17 @@ impl TerminalView {
 
     fn handle(&mut self, event: TermEvent) {
         match event {
-            TermEvent::PtyWrite(text) => self.notifier.notify(text.into_bytes()),
+            TermEvent::PtyWrite(text) => self.send(text.into_bytes()),
             TermEvent::Title(t) => self.title = Some(t),
             TermEvent::ResetTitle => self.title = None,
-            TermEvent::ChildExit(_) | TermEvent::Exit => self.exited = true,
-            TermEvent::TextAreaSizeRequest(format) => {
-                self.notifier.notify(format(window_size(self.size)).into_bytes())
-            }
+            TermEvent::TextAreaSizeRequest(format) => self.send(format(window_size(self.size)).into_bytes()),
             _ => {}
+        }
+    }
+
+    fn send(&self, bytes: Vec<u8>) {
+        if let (Some(id), false) = (&self.id, self.exited) {
+            let _ = self.host.input(id, bytes);
         }
     }
 
@@ -155,7 +163,7 @@ impl TerminalView {
             return;
         }
         self.term.lock().scroll_display(Scroll::Bottom);
-        self.notifier.notify(bytes);
+        self.send(bytes);
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -174,6 +182,13 @@ impl TerminalView {
                     }
                     self.write(bytes);
                 }
+            }
+            return;
+        }
+        if self.exited {
+            if ks.key == "enter" {
+                cx.stop_propagation();
+                cx.emit(TerminalEvent::NewSession);
             }
             return;
         }
@@ -197,7 +212,7 @@ impl TerminalView {
             // Full-screen programs scroll themselves: send arrow keys.
             drop(term);
             let key: &[u8] = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
-            self.notifier.notify(key.repeat(lines.unsigned_abs() as usize));
+            self.send(key.repeat(lines.unsigned_abs() as usize));
         } else {
             term.scroll_display(Scroll::Delta(lines));
         }
@@ -213,11 +228,18 @@ impl TerminalView {
         }
         self.size = TermSize { cols, lines };
         self.term.lock().resize(self.size);
-        let mut ws = window_size(self.size);
-        ws.cell_width = cell_width as u16;
-        self.notifier.on_resize(ws);
+        if let Some(id) = &self.id {
+            let _ = self.host.resize(id, cols as u16, lines as u16);
+        }
     }
 }
+
+pub enum TerminalEvent {
+    /// The shell exited and the user pressed Enter for a new one.
+    NewSession,
+}
+
+impl gpui::EventEmitter<TerminalEvent> for TerminalView {}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -261,6 +283,7 @@ impl Render for TerminalView {
             .p(px(PADDING))
             .bg(rgb(BG))
             .overflow_hidden()
+            .relative()
             .child(
                 canvas(
                     |_, _, _| {},
@@ -268,6 +291,28 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .when(self.exited, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(16.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px(px(12.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .bg(rgb(0x18181b))
+                                .border_1()
+                                .border_color(rgb(0x3f3f46))
+                                .text_color(rgb(0xa1a1aa))
+                                .child("The shell exited. Press Enter for a new one."),
+                        ),
+                )
+            })
     }
 }
 

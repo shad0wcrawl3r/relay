@@ -6,6 +6,9 @@ Status: 2026-12-11. These are decided:
 - Windows is third-class.
 - Plain GPUI with Relay's own components (§3).
 - The Go core runs as a process for now, with a single language later (§4).
+- **New code is Rust** (decided 2026-12-12). Go is called, not extended: its
+  existing services and tests stay until they're ported, and nothing new is
+  written in Go (`uiprefs.go` was the last).
 
 §7 lists what is still open.
 
@@ -93,6 +96,27 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
 - **CI:** `build.yml` skips PRs from `spike/gpui`; run Build by hand. Remove
   that condition when the branch is ready to merge.
 
+### Step 3 progress (2026-12-12)
+
+- **`relay-term-host`** (`native/crates/term-host`, wire format in
+  `crates/term-proto`): owns each shell and PTY plus a headless terminal, so a
+  UI that attaches gets a snapshot (scrollback, screen, cursor, modes, title)
+  then live output with nothing lost or repeated. Ported from `internal/term`.
+  - Socket 0600 in a 0700 directory (`<app dir>/term`, or `$XDG_RUNTIME_DIR`
+    on Linux), peer UID checked, one host per user (flock).
+  - Exits on Shutdown (the user quits Relay) or after 30 s with no UI and no
+    live shell.
+  - Tests run the real binary: a session outlives its UI and reattaches with
+    its screen, Kill, Shutdown, version refusal, socket permissions; the
+    snapshot round-trips through a fresh terminal.
+- **The UI** starts the host when it isn't running, reattaches to a live
+  shell (after a crash) or makes one, and shuts the host down on quit. Checked
+  by force-killing the UI: the shell kept its half-typed line and the new UI
+  carried on.
+- **Still to do in step 3:** several sessions (tabs, the sessions list),
+  splits, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the
+  shell picker.
+
 ## 3. UI toolkit: plain GPUI, our own components
 
 Decided 2026-12-11. Relay uses crates.io `gpui` only, with no third-party
@@ -161,10 +185,10 @@ reasons:
   - the AI privacy gate;
   - Dev.to publish rules;
   - Buffer rate limits.
-- **Terminal sessions stay Go-owned,** as they are today. Go streams PTY bytes
-  to the UI, which only parses and draws them (`alacritty_terminal`'s `Term`
-  plus its vte parser, without its PTY event loop). A UI crash doesn't kill
-  shells.
+- **Terminal sessions belong to `relay-term-host`,** a Rust process of their
+  own (decided 2026-12-12, replacing "Go-owned"). It streams PTY bytes to the
+  UI, which parses and draws them (`alacritty_terminal`'s `Term` and vte
+  parser, without its PTY event loop). A UI crash doesn't kill shells.
 - **The Rust port of the backend comes after the UI migration,** one package
   at a time behind the same RPC surface, so the UI never notices.
   - Porting everything now would double the migration and re-implement
@@ -191,7 +215,7 @@ Wails app stays the release until step 6.
    - Settings reads and writes through the core.
    - Toasts and the in-memory inbox.
 3. **Terminal.**
-   - Go-owned sessions over the socket.
+   - Sessions owned by `relay-term-host` (Rust) over its socket.
    - Splits and blocks (Warp-style), per `design/terminal/`.
    - Shell integration injected at spawn, as today.
 4. **Board and item drawer.**
