@@ -9,6 +9,9 @@ that heading to the new version.
 
 ## Unreleased
 
+- Plane: boards load and accept changes much sooner after launch. Modules, cycles and comment counts fill in a moment later.
+- Plane: opening an item or making a change while Relay syncs no longer waits behind the sync.
+
 ## 0.1.4 — 2026-11-13
 
 - Buffer: Relay signs in with its new Buffer app; the old one was removed. If Buffer was connected, connect it again.

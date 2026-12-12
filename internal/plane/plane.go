@@ -172,12 +172,16 @@ type NewItem struct {
 }
 
 type meta struct {
-	states     []State
-	labels     []Label
-	modules    []Module
-	cycles     []Cycle
+	states  []State
+	labels  []Label
+	modules []Module
+	cycles  []Cycle
+	// moduleOf and cycleOf (item ID -> module/cycle IDs) cost one call per
+	// module and cycle, so the board pass leaves them to Enrich. membersAt is
+	// zero until Enrich has fetched them once.
 	moduleOf   map[string][]string
 	cycleOf    map[string][]string
+	membersAt  time.Time
 	fetchedAt  time.Time
 	labelNames map[string]string
 }
@@ -199,8 +203,10 @@ type Client struct {
 	members map[string]Member
 	meta    map[string]*meta
 	threads map[string]thread
-	me      Member
-	last    Snapshot
+	// raw is the board pass's work items per project, rebuilt by Enrich.
+	raw  map[string]rawBoard
+	me   Member
+	last Snapshot
 	// epoch counts disconnects; a sync that started before one is stale.
 	epoch uint64
 }
@@ -209,9 +215,10 @@ func New() *Client {
 	a := &auth{}
 	return &Client{
 		auth:    a,
-		api:     &client{auth: a, bucket: newBucket(40, time.Second)},
+		api:     &client{auth: a, bucket: newBucket(bucketLimit, bucketReserve, bucketWindow)},
 		meta:    map[string]*meta{},
 		threads: map[string]thread{},
+		raw:     map[string]rawBoard{},
 		members: map[string]Member{},
 	}
 }
@@ -234,6 +241,7 @@ func (c *Client) Connect(ctx context.Context, openURL func(string)) error {
 		c.mu.Lock()
 		c.meta = map[string]*meta{}
 		c.threads = map[string]thread{}
+		c.raw = map[string]rawBoard{}
 		c.mu.Unlock()
 	}
 	return err
@@ -244,6 +252,7 @@ func (c *Client) Disconnect() error {
 	c.epoch++
 	c.meta = map[string]*meta{}
 	c.threads = map[string]thread{}
+	c.raw = map[string]rawBoard{}
 	c.members = map[string]Member{}
 	c.last = Snapshot{}
 	c.mu.Unlock()
@@ -274,11 +283,17 @@ func (c *Client) Last() Snapshot {
 	return c.last
 }
 
-// Sync fetches every project. Metadata (states, labels, modules, cycles and
-// their membership) is refreshed when older than metaTTL or when force is set.
+// Sync is the board pass: projects, their states, labels, modules, cycles and
+// work items, about five calls a project, so it fits in the rate limiter's
+// burst and the board goes live (and writable) quickly. Module and cycle
+// membership and comment counts come from the last Enrich, or are carried
+// over from the previous snapshot (the display cache at launch) until Enrich
+// runs. Metadata is refreshed when older than metaTTL or when force is set.
 func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {
+	ctx = Background(ctx) // opening an item or a write goes first
 	c.mu.Lock()
 	epoch := c.epoch
+	prev := itemsByID(c.last)
 	c.mu.Unlock()
 	snap := Snapshot{Connected: c.Connected(), Workspace: c.Workspace(), AppURL: AppURL()}
 	if !snap.Connected {
@@ -301,7 +316,7 @@ func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {
 			continue
 		}
 		g.Go(func() error {
-			p, err := c.syncProject(gctx, rp, force)
+			p, err := c.syncProject(gctx, rp, force, prev)
 			if err != nil {
 				return fmt.Errorf("%s: %w", rp.Identifier, err)
 			}
@@ -322,18 +337,96 @@ func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {
 	c.mu.Unlock()
 	snap.Projects = out
 	snap.SyncedAt = time.Now()
+	if !c.publish(snap, epoch) {
+		// Disconnected mid-sync: don't bring the old workspace back.
+		return Snapshot{AppURL: AppURL(), Projects: []Project{}}, nil
+	}
+	return snap, nil
+}
+
+// Enrich is the detail pass after Sync: module and cycle membership (one
+// call per module and current cycle) and the comment threads of items in
+// threadStates, each refreshed when stale or when force is set. It rebuilds
+// the last snapshot from the board pass's items, so it never shows items
+// Sync didn't. An error leaves the board as it was.
+func (c *Client) Enrich(ctx context.Context, force bool) (Snapshot, error) {
+	ctx = Background(ctx) // opening an item or a write goes first
+	c.mu.Lock()
+	epoch := c.epoch
+	snap := c.last
+	prev := itemsByID(snap)
+	raw := make(map[string]rawBoard, len(c.raw))
+	for k, v := range c.raw {
+		raw[k] = v
+	}
+	c.mu.Unlock()
+	if snap.Cached || !snap.Connected || snap.Error != "" || snap.SyncedAt.IsZero() {
+		return snap, nil
+	}
+
+	projects := make([]Project, len(snap.Projects))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(3)
+	for i, p := range snap.Projects {
+		rb, ok := raw[p.ID]
+		if !ok {
+			projects[i] = p
+			continue
+		}
+		g.Go(func() error {
+			m, err := c.memberships(gctx, p.ID, force)
+			if err != nil {
+				return fmt.Errorf("%s: %w", p.Identifier, err)
+			}
+			states := stateNames(m)
+			for _, ri := range rb.items {
+				if ri.ArchivedAt == "" && threadStates[states[string(ri.State)]] {
+					// A failed thread keeps its last known summary.
+					_, _ = c.thread(gctx, p.ID, ri, force)
+				}
+			}
+			projects[i] = c.build(rb.rp, m, rb.items, prev)
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return c.Last(), err
+	}
+	snap.Projects = projects
+	c.mu.Lock()
+	same := c.last.SyncedAt.Equal(snap.SyncedAt)
+	c.mu.Unlock()
+	if !same || !c.publish(snap, epoch) {
+		// A newer sync or a disconnect won; its snapshot stands.
+		return c.Last(), nil
+	}
+	return snap, nil
+}
+
+// publish makes snap the last snapshot and writes the display cache, unless
+// the client was disconnected since epoch.
+func (c *Client) publish(snap Snapshot, epoch uint64) bool {
 	c.mu.Lock()
 	if c.epoch != epoch {
-		// Disconnected mid-sync: don't bring the old workspace back.
 		c.mu.Unlock()
-		return Snapshot{AppURL: AppURL(), Projects: []Project{}}, nil
+		return false
 	}
 	c.last = snap
 	c.mu.Unlock()
 	if err := saveCache(snap); err != nil {
 		logs.For("plane").Error("could not write the display cache", "error", err)
 	}
-	return snap, nil
+	return true
+}
+
+func itemsByID(snap Snapshot) map[string]Item {
+	out := map[string]Item{}
+	for _, p := range snap.Projects {
+		for _, it := range p.Items {
+			out[it.ID] = it
+		}
+	}
+	return out
 }
 
 func (c *Client) fail(snap Snapshot, err error) (Snapshot, error) {
@@ -407,25 +500,32 @@ func isAgent(m Member) bool {
 	return m.IsBot || (name != "" && strings.EqualFold(m.Name, name))
 }
 
+// projectMeta returns a project's states, labels, modules and cycles,
+// fetched together when older than metaTTL or when force is set. Membership
+// is kept from the previous meta; memberships refreshes it.
 func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta, error) {
 	c.mu.Lock()
-	m := c.meta[pid]
+	old := c.meta[pid]
 	c.mu.Unlock()
-	if m != nil && !force && time.Since(m.fetchedAt) < metaTTL {
-		return m, nil
+	if old != nil && !force && time.Since(old.fetchedAt) < metaTTL {
+		return old, nil
 	}
 	base := "/projects/" + pid
-	states, err := list[rawState](ctx, c.api, base+"/states/", nil)
-	if err != nil {
-		return nil, err
-	}
-	labels, err := list[rawLabel](ctx, c.api, base+"/labels/", nil)
-	if err != nil {
-		return nil, err
-	}
+	var (
+		states  []rawState
+		labels  []rawLabel
+		modules []rawModule
+		cycles  []rawCycle
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) { states, err = list[rawState](gctx, c.api, base+"/states/", nil); return })
+	g.Go(func() (err error) { labels, err = list[rawLabel](gctx, c.api, base+"/labels/", nil); return })
 	// Modules and cycles can be disabled per project; treat errors as empty.
-	modules, _ := list[rawModule](ctx, c.api, base+"/modules/", nil)
-	cycles, _ := list[rawCycle](ctx, c.api, base+"/cycles/", nil)
+	g.Go(func() error { modules, _ = list[rawModule](gctx, c.api, base+"/modules/", nil); return nil })
+	g.Go(func() error { cycles, _ = list[rawCycle](gctx, c.api, base+"/cycles/", nil); return nil })
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
 
 	sort.SliceStable(states, func(i, j int) bool { return states[i].Sequence < states[j].Sequence })
 	next := &meta{
@@ -433,6 +533,10 @@ func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta
 		cycleOf:    map[string][]string{},
 		labelNames: map[string]string{},
 		fetchedAt:  time.Now(),
+	}
+	if old != nil {
+		// Never written after creation, so sharing them is safe.
+		next.moduleOf, next.cycleOf, next.membersAt = old.moduleOf, old.cycleOf, old.membersAt
 	}
 	for _, s := range states {
 		next.states = append(next.states, State{ID: s.ID, Name: s.Name, Color: s.Color, Group: s.Group, Default: s.Default})
@@ -443,17 +547,6 @@ func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta
 	}
 	for _, md := range modules {
 		next.modules = append(next.modules, Module{ID: md.ID, Name: md.Name, Status: md.Status})
-		rows, err := list[rawMembership](ctx, c.api, base+"/modules/"+md.ID+"/module-issues/", nil)
-		if err != nil {
-			continue
-		}
-		for _, r := range rows {
-			id := string(r.Issue)
-			if id == "" {
-				id = r.ID
-			}
-			next.moduleOf[id] = append(next.moduleOf[id], md.ID)
-		}
 	}
 	today := time.Now().Format("2006-01-02")
 	for _, cy := range cycles {
@@ -462,17 +555,6 @@ func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta
 			continue
 		}
 		next.cycles = append(next.cycles, Cycle{ID: cy.ID, Name: cy.Name, StartDate: cy.StartDate, EndDate: cy.EndDate})
-		rows, err := list[rawMembership](ctx, c.api, base+"/cycles/"+cy.ID+"/cycle-issues/", nil)
-		if err != nil {
-			continue
-		}
-		for _, r := range rows {
-			id := string(r.Issue)
-			if id == "" {
-				id = r.ID
-			}
-			next.cycleOf[id] = append(next.cycleOf[id], cy.ID)
-		}
 	}
 	c.mu.Lock()
 	c.meta[pid] = next
@@ -480,19 +562,96 @@ func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta
 	return next, nil
 }
 
-func (c *Client) syncProject(ctx context.Context, rp rawProject, force bool) (Project, error) {
+// memberships refreshes which items are in which module and current cycle
+// when older than metaTTL or when force is set.
+func (c *Client) memberships(ctx context.Context, pid string, force bool) (*meta, error) {
+	m, err := c.projectMeta(ctx, pid, false)
+	if err != nil {
+		return nil, err
+	}
+	if !force && !m.membersAt.IsZero() && time.Since(m.membersAt) < metaTTL {
+		return m, nil
+	}
+	base := "/projects/" + pid
+	moduleOf, cycleOf := map[string][]string{}, map[string][]string{}
+	add := func(to map[string][]string, path, id string) {
+		rows, err := list[rawMembership](ctx, c.api, path, nil)
+		if err != nil {
+			return
+		}
+		for _, r := range rows {
+			item := string(r.Issue)
+			if item == "" {
+				item = r.ID
+			}
+			to[item] = append(to[item], id)
+		}
+	}
+	for _, md := range m.modules {
+		add(moduleOf, base+"/modules/"+md.ID+"/module-issues/", md.ID)
+	}
+	for _, cy := range m.cycles {
+		add(cycleOf, base+"/cycles/"+cy.ID+"/cycle-issues/", cy.ID)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	next := *m
+	next.moduleOf, next.cycleOf, next.membersAt = moduleOf, cycleOf, time.Now()
+	c.mu.Lock()
+	if c.meta[pid] == m {
+		c.meta[pid] = &next
+	}
+	c.mu.Unlock()
+	return &next, nil
+}
+
+// rawBoard is one project's work items from the last board pass.
+type rawBoard struct {
+	rp    rawProject
+	items []rawItem
+}
+
+// itemFields is what the board needs from the work-item list. Leaving out
+// description_html keeps the pages small; Detail fetches it per item.
+var itemFields = url.Values{"fields": {strings.Join([]string{
+	"id", "name", "sequence_id", "state", "priority", "labels", "target_date",
+	"created_at", "updated_at", "completed_at", "created_by", "archived_at",
+	"module", "module_ids", "cycle", "cycle_id",
+}, ",")}}
+
+func (c *Client) syncProject(ctx context.Context, rp rawProject, force bool, prev map[string]Item) (Project, error) {
 	m, err := c.projectMeta(ctx, rp.ID, force)
 	if err != nil {
 		return Project{}, err
 	}
-	raw, err := list[rawItem](ctx, c.api, "/projects/"+rp.ID+"/work-items/", nil)
+	params := url.Values{}
+	for k, v := range itemFields {
+		params[k] = v
+	}
+	raw, err := list[rawItem](ctx, c.api, "/projects/"+rp.ID+"/work-items/", params)
 	if err != nil {
 		return Project{}, err
 	}
-	stateName := map[string]string{}
+	c.mu.Lock()
+	c.raw[rp.ID] = rawBoard{rp: rp, items: raw}
+	c.mu.Unlock()
+	return c.build(rp, m, raw, prev), nil
+}
+
+func stateNames(m *meta) map[string]string {
+	out := map[string]string{}
 	for _, s := range m.states {
-		stateName[s.ID] = strings.ToLower(s.Name)
+		out[s.ID] = strings.ToLower(s.Name)
 	}
+	return out
+}
+
+// build turns a project's raw items into the board. Until memberships has
+// run once, module and cycle IDs come from prev (the last snapshot); comment
+// summaries come from the thread cache, else from prev.
+func (c *Client) build(rp rawProject, m *meta, raw []rawItem, prev map[string]Item) Project {
+	stateName := stateNames(m)
 	agentLabel := strings.ToLower(config.GetConfig().Agent.Label)
 
 	p := Project{
@@ -505,20 +664,32 @@ func (c *Client) syncProject(ctx context.Context, rp rawProject, force bool) (Pr
 			continue
 		}
 		it := c.toItem(rp, m, ri)
+		old, hadOld := prev[ri.ID]
+		if m.membersAt.IsZero() && hadOld {
+			it.ModuleIDs = append([]string{}, old.ModuleIDs...)
+			it.CycleIDs = append([]string{}, old.CycleIDs...)
+		}
 		for _, l := range it.LabelIDs {
 			if agentLabel != "" && strings.ToLower(m.labelNames[l]) == agentLabel {
 				it.Agent = true
 			}
 		}
 		if threadStates[stateName[it.StateID]] {
-			if th, err := c.thread(ctx, rp.ID, ri); err == nil {
+			c.mu.Lock()
+			th, ok := c.threads[ri.ID]
+			c.mu.Unlock()
+			switch {
+			case ok:
 				it.CommentCount, it.LastCommentAt, it.LastCommentByAgent = th.count, th.lastAt, th.lastAgent
 				it.Agent = it.Agent || th.anyAgent
+			case hadOld:
+				it.CommentCount, it.LastCommentAt, it.LastCommentByAgent = old.CommentCount, old.LastCommentAt, old.LastCommentByAgent
+				it.Agent = it.Agent || old.Agent
 			}
 		}
 		p.Items = append(p.Items, it)
 	}
-	return p, nil
+	return p
 }
 
 func (c *Client) toItem(rp rawProject, m *meta, ri rawItem) Item {
@@ -547,16 +718,19 @@ func (c *Client) toItem(rp rawProject, m *meta, ri rawItem) Item {
 	if len(it.CycleIDs) == 0 && ri.Cycle != "" {
 		it.CycleIDs = []string{string(ri.Cycle)}
 	}
+	if len(it.CycleIDs) == 0 && ri.CycleID != "" {
+		it.CycleIDs = []string{string(ri.CycleID)}
+	}
 	it.CreatedBy = c.member(string(ri.CreatedBy), ri.CreatedByDetail).Name
 	return it
 }
 
 // thread summarises an item's comments, cached until the item changes.
-func (c *Client) thread(ctx context.Context, pid string, ri rawItem) (thread, error) {
+func (c *Client) thread(ctx context.Context, pid string, ri rawItem, force bool) (thread, error) {
 	c.mu.Lock()
 	th, ok := c.threads[ri.ID]
 	c.mu.Unlock()
-	if ok && th.updatedAt == ri.UpdatedAt && time.Since(th.fetchedAt) < 5*time.Minute {
+	if ok && !force && th.updatedAt == ri.UpdatedAt && time.Since(th.fetchedAt) < 5*time.Minute {
 		return th, nil
 	}
 	comments, err := c.comments(ctx, pid, ri.ID)

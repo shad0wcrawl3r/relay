@@ -38,7 +38,7 @@ func TestListFollowsCursor(t *testing.T) {
 	defer srv.Close()
 	config.Override(func(c *config.Config) { c.Plane.BaseURL = srv.URL })
 	a := &auth{token: &Token{AccessToken: "tok", Workspace: "ws", Expiry: time.Now().Add(time.Hour)}}
-	c := &client{auth: a, bucket: newBucket(10, time.Millisecond)}
+	c := &client{auth: a, bucket: newBucket(10, 0, time.Millisecond)}
 	got, err := list[rawProject](context.Background(), c, "/projects/", nil)
 	if err != nil {
 		t.Fatal(err)
