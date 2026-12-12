@@ -18,6 +18,9 @@ env:
 jobs:
   build:
     name: ${{ matrix.name }}
+    # The GPUI migration branch isn't built on its PRs until it's ready; run
+    # this workflow by hand on it instead (Actions → Build → Run workflow).
+    if: github.event_name != 'pull_request' || github.head_ref != 'spike/gpui'
     strategy:
       fail-fast: false
       matrix:
