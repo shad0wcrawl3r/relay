@@ -7,7 +7,7 @@ use gpui::{ClickEvent, Context, SharedString, div, prelude::*, px, rgb};
 use term_proto::{Info, Status};
 
 use crate::Relay;
-use crate::theme::{self as t, icon};
+use crate::theme::{self as t, icon, win};
 use crate::workspace::{Group, home};
 
 pub const SESSIONS_WIDTH: f32 = 248.0;
@@ -87,30 +87,20 @@ pub fn summary(groups: usize, running: usize) -> String {
 }
 
 impl Relay {
+    /// Sessions as Rex lists its windows: on the window colour, no divider,
+    /// a pill for the selected one, a glyph chip coloured by what's running.
     pub(crate) fn sessions_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let ws = &self.term;
         let header = div()
-            .h(px(48.))
+            .h(px(44.))
             .flex_none()
             .flex()
             .items_center()
-            .px(px(14.))
-            .child(div().flex_1().text_color(rgb(t::TEXT_STRONG)).font_weight(gpui::FontWeight::MEDIUM).child("Sessions"))
+            .pl(px(16.))
+            .pr(px(8.))
+            .child(div().flex_1().text_size(px(12.)).text_color(rgb(win::DIM)).child("Sessions"))
             .child(
-                div()
-                    .id("new-session")
-                    .size(px(26.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(t::R_BUTTON))
-                    .cursor_pointer()
-                    .text_color(rgb(t::TEXT_MUTED))
-                    .hover(|d| d.bg(rgb(t::BUTTON_HOVER)).text_color(rgb(t::TEXT_STRONG)))
-                    .font(t::icon_font())
-                    .text_size(px(12.))
-                    .child(icon::PLUS)
-                    .tooltip(|_, cx| tooltip("New session  ⌘N", cx))
+                crate::workspace::icon_button("new-session", icon::PLUS, "New session  ⌘N", 26.)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_group(window, cx))),
             );
 
@@ -126,75 +116,92 @@ impl Relay {
                 let (note, color) = group_meta(g, &shells);
                 let gid = g.id;
                 let group: SharedString = format!("group-{gid}").into();
+                let chip = if color == t::TEXT_DIM { if active { win::MUTED } else { win::GLYPH } } else { color };
                 div()
                     .id(SharedString::from(format!("group-{gid}")))
                     .group(group.clone())
+                    .h(px(30.))
                     .flex()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(t::R_CARD))
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(7.))
+                    .rounded(px(win::R_PILL))
                     .cursor_pointer()
-                    .when(active, |d| d.bg(rgb(t::NAV_ACTIVE)))
-                    .when(!active, |d| d.hover(|d| d.bg(rgb(t::NAV_HOVER))))
-                    .child(div().mt(px(6.)).size(px(7.)).flex_none().rounded_full().bg(rgb(color)))
+                    .when(active, |d| d.bg(rgb(win::PILL)))
+                    .when(!active, |d| d.hover(|d| d.bg(rgb(win::HOVER))))
+                    .child(
+                        div()
+                            .size(px(18.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .bg(rgb(win::CHIP))
+                            .font(t::icon_font())
+                            .text_size(px(10.))
+                            .text_color(rgb(chip))
+                            .child(icon::TERMINAL),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.))
+                            .items_baseline()
+                            .gap(px(6.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .text_color(rgb(if active { t::TEXT_STRONG } else { t::TEXT }))
-                                            .child(group_name(&g.cwd)),
-                                    )
-                                    .child(div().flex_none().text_size(px(11.)).text_color(rgb(color)).child(note))
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("close-group-{gid}")))
-                                            .flex_none()
-                                            .size(px(18.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px(5.))
-                                            .invisible()
-                                            .group_hover(group, |d| d.visible())
-                                            .text_color(rgb(t::TEXT_DIM))
-                                            .hover(|d| d.bg(rgb(t::BUTTON_HOVER)).text_color(rgb(t::TEXT_STRONG)))
-                                            .font(t::icon_font())
-                                            .text_size(px(10.))
-                                            .child(icon::CLOSE)
-                                            .tooltip(|_, cx| tooltip("Close the session and its tabs", cx))
-                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.close_group(gid, cx);
-                                            })),
-                                    ),
+                                    .flex_none()
+                                    .text_color(rgb(if active { win::TITLE } else { win::MUTED }))
+                                    .child(group_name(&g.cwd)),
                             )
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .font_family(crate::terminal::FONT_FAMILY)
-                                    .text_size(px(11.))
-                                    .text_color(rgb(t::TEXT_DIM))
-                                    .child(tilde(&g.cwd)),
-                            ),
+                            .when(tilde(&g.cwd) != group_name(&g.cwd), |d| {
+                                d.child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(win::DIM))
+                                        .child(tilde(&g.cwd)),
+                                )
+                            }),
                     )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgb(if color == t::TEXT_DIM { win::DIM } else { color }))
+                            .group_hover(group.clone(), |d| d.invisible())
+                            .child(note),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("close-group-{gid}")))
+                            .absolute()
+                            .right(px(6.))
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .invisible()
+                            .group_hover(group, |d| d.visible())
+                            .text_color(rgb(win::GLYPH))
+                            .hover(|d| d.bg(rgb(win::CHIP)).text_color(rgb(win::TITLE)))
+                            .font(t::icon_font())
+                            .text_size(px(10.))
+                            .child(icon::CLOSE)
+                            .tooltip(|_, cx| tooltip("Close the session and its tabs", cx))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.close_group(gid, cx);
+                            })),
+                    )
+                    .relative()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_group(i, cx)))
             })
             .collect();
@@ -205,24 +212,19 @@ impl Relay {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(t::SIDEBAR))
-            .border_r_1()
-            .border_color(rgb(t::HAIRLINE))
             .child(header)
-            .child(div().id("sessions").flex_1().overflow_y_scroll().px(px(8.)).flex().flex_col().gap(px(2.)).children(rows))
+            .child(div().id("sessions").flex_1().overflow_y_scroll().px(px(8.)).flex().flex_col().gap(px(1.)).children(rows))
             .child(
                 div()
                     .flex_none()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(rgb(t::HAIRLINE))
+                    .px(px(16.))
+                    .py(px(12.))
                     .text_size(px(11.))
-                    .text_color(rgb(t::TEXT_DIM))
+                    .text_color(rgb(win::DIM))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().text_color(rgb(t::TEXT_MUTED)).child(summary(ws.groups.len(), running)))
+                    .child(div().text_color(rgb(win::MUTED)).child(summary(ws.groups.len(), running)))
                     .child("New tabs start in the session's folder. With one tab, it follows that tab's cd; ⌘K changes it."),
             )
     }
@@ -240,11 +242,11 @@ impl Render for Tip {
             .px(px(8.))
             .py(px(4.))
             .rounded(px(t::R_BUTTON))
-            .bg(rgb(t::POPOVER))
+            .bg(rgb(win::PILL))
             .border_1()
-            .border_color(rgb(t::BORDER))
+            .border_color(rgb(win::EDGE_FOCUS))
             .text_size(px(12.))
-            .text_color(rgb(t::TEXT))
+            .text_color(rgb(win::TITLE))
             .font_family(t::UI_FONT)
             .child(self.0)
     }

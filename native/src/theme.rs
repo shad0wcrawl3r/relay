@@ -28,6 +28,27 @@ pub const ATTENTION_BG: u32 = 0x4a1d35;
 pub const ATTENTION_FG: u32 = 0xfbcfe8;
 pub const UNLOCKED: u32 = 0x5eead4;
 
+/// The terminal's window, after Rex: sidebar and tab bar sit on the window
+/// colour with no dividers; panes are slightly lighter cards with a faint
+/// edge, a brighter one when focused; the selected row is a pill.
+pub mod win {
+    pub const BG: u32 = 0x121214;
+    pub const PANE: u32 = 0x161619;
+    pub const EDGE: u32 = 0x29292d;
+    pub const EDGE_FOCUS: u32 = 0x3b3b41;
+    pub const PILL: u32 = 0x2e2e33;
+    pub const HOVER: u32 = 0x1d1d21;
+    /// The small square behind a row's glyph.
+    pub const CHIP: u32 = 0x26262b;
+    pub const TITLE: u32 = 0xd8d8dc;
+    pub const MUTED: u32 = 0x9b9ba3;
+    pub const DIM: u32 = 0x64646b;
+    pub const GLYPH: u32 = 0x6e6e76;
+    pub const GAP: f32 = 8.;
+    pub const R_PANE: f32 = 12.;
+    pub const R_PILL: f32 = 8.;
+}
+
 /// Radii: buttons/inputs 6, cards 8, columns/groups/dialogs 10.
 pub const R_BUTTON: f32 = 6.;
 pub const R_CARD: f32 = 8.;

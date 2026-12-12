@@ -30,15 +30,15 @@ pub static SYMBOLS_FONT: &[u8] =
     include_bytes!("../../frontend/src/assets/fonts/SymbolsNerdFontMono-Regular.ttf");
 const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 19.0; // 13px × 1.45, as in the web build
-const PADDING: f32 = 10.0;
+pub const PADDING: f32 = 12.0;
 
 /// Relay's terminal palette (design/README.md §4), indices 0–15.
 const ANSI: [u32; 16] = [
     0x18181b, 0xf87171, 0x4ade80, 0xfbbf24, 0x60a5fa, 0xc4b5fd, 0x67e8f9, 0xd4d4d8, //
     0x52525b, 0xfca5a5, 0x86efac, 0xfcd34d, 0x93c5fd, 0xddd6fe, 0xa5f3fc, 0xfafafa,
 ];
-const FG: u32 = 0xe4e4e7;
-pub const BG: u32 = 0x0c0c0e;
+const FG: u32 = 0xd4d4d8;
+pub const BG: u32 = crate::theme::win::PANE;
 
 #[derive(Clone, Copy)]
 struct TermSize {
@@ -294,7 +294,7 @@ impl Render for TerminalView {
                 cx.listener(|this, _: &MouseDownEvent, window, cx| this.focus.focus(window, cx)),
             )
             .size_full()
-            .p(px(PADDING))
+            .px(px(PADDING)).pt(px(2.)).pb(px(PADDING))
             .bg(rgb(BG))
             .overflow_hidden()
             .relative()
@@ -323,14 +323,14 @@ impl Render for TerminalView {
                         .gap(px(10.))
                         .px(px(12.))
                         .py(px(6.))
-                        .rounded(px(6.))
-                        .bg(rgb(0x18181b))
+                        .rounded(px(crate::theme::win::R_PILL))
+                        .bg(rgb(crate::theme::win::BG))
                         .border_1()
-                        .border_color(rgb(0x3f3f46))
+                        .border_color(rgb(crate::theme::win::EDGE_FOCUS))
                         .font_family(crate::theme::UI_FONT)
                         .text_size(px(12.))
-                        .child(div().text_color(rgb(0xe4e4e7)).child(why))
-                        .child(div().text_color(rgb(0x71717a)).child("Enter to restart · ⌘W to close")),
+                        .child(div().text_color(rgb(crate::theme::win::TITLE)).child(why))
+                        .child(div().text_color(rgb(crate::theme::win::DIM)).child("Enter to restart · ⌘W to close")),
                 )
             }))
     }

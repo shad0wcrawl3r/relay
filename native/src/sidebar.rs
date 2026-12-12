@@ -222,9 +222,9 @@ impl Relay {
             .pb(px(12.))
             .when(rail, |d| d.items_center().px(px(6.)))
             .when(!rail, |d| d.px(px(10.)))
-            .bg(rgb(t::SIDEBAR))
-            .border_r_1()
-            .border_color(rgb(t::HAIRLINE))
+            // On the terminal, the nav joins its window: one surface, no divider.
+            .when(*route == Route::Terminal, |d| d.bg(rgb(t::win::BG)))
+            .when(*route != Route::Terminal, |d| d.bg(rgb(t::SIDEBAR)).border_r_1().border_color(rgb(t::HAIRLINE)))
             .overflow_y_scroll()
             .child(header)
             .child(top)

@@ -133,7 +133,11 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   session has one tab: it follows that tab's focused shell, so `cd`, then ⌘T.
   Sessions are named after their folder. ⌘N new session, ⌘⌥↓/↑ sessions,
   ⌘T tab, ⌘D / ⌘⇧D split, ⌘W pane, ⌘] / ⌘[ panes, ⌘⇧] / ⌘⇧[ tabs.
-  Panes are rounded cards with gaps. The host reports each shell's cwd and
+  The terminal is styled after Rex (`theme::win`): sidebars and the tab bar sit
+  on one window colour with no dividers, panes are slightly lighter cards
+  (radius 12, gap 8) whose edge brightens when focused, and the selected
+  session or tab is a pill. A pane's header shows its glyph, process and
+  folder; split and close show on the focused or hovered pane. The host reports each shell's cwd and
   keeps the UI's layout in memory (protocol v2), so a UI crash comes back to
   the same sessions, tabs and splits. `RELAY_SPIKE_SPLITS=1` splits at launch.
 - **Still to do in step 3:** dragging gutters to resize, zoom, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the

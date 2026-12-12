@@ -20,7 +20,7 @@ use term_proto::{Info, Status};
 use crate::layout::{Dir, Node, Tab};
 use crate::terminal::{self, Restart, TerminalView};
 use crate::termhost::{HostEvent, TermHost};
-use crate::theme::{self as t, icon};
+use crate::theme::{self as t, icon, win};
 use crate::{Relay, Route, sessions};
 
 /// A session: tabs that start in its directory.
@@ -588,26 +588,37 @@ impl Relay {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .px(px(GAP))
-                .pb(px(GAP))
-                .bg(rgb(t::BG))
+                .pr(px(win::GAP))
+                .pb(px(win::GAP))
                 .child(self.node_view(&tab.root, &tab.focused, cx))
                 .into_any_element(),
             None => div()
                 .flex_1()
+                .min_h_0()
                 .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .bg(rgb(t::BG))
-                .child(div().text_color(rgb(t::TEXT)).child("No sessions"))
-                .child(div().text_color(rgb(t::TEXT_DIM)).child("Press ⌘N or + for a new one."))
+                .pr(px(win::GAP))
+                .pb(px(win::GAP))
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .rounded(px(win::R_PANE))
+                        .bg(rgb(win::PANE))
+                        .border_1()
+                        .border_color(rgb(win::EDGE))
+                        .child(div().text_color(rgb(win::TITLE)).child("No sessions"))
+                        .child(div().text_color(rgb(win::DIM)).child("Press ⌘N or + for a new one.")),
+                )
                 .into_any_element(),
         };
         div()
             .flex()
             .size_full()
+            .bg(rgb(win::BG))
             .child(self.sessions_view(cx))
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.tabs_header(cx)).child(body))
             .into_any_element()
@@ -627,73 +638,42 @@ impl Relay {
                         let group = self.term.active;
                         div()
                             .id(SharedString::from(format!("tab-{i}")))
-                            .h(px(30.))
+                            .h(px(28.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .px(px(12.))
-                            .rounded(px(t::R_CARD))
+                            .gap(px(7.))
+                            .pl(px(9.))
+                            .pr(px(11.))
+                            .rounded(px(win::R_PILL))
                             .cursor_pointer()
-                            .when(active, |d| d.bg(rgb(t::SURFACE)).text_color(rgb(t::TEXT_STRONG)))
-                            .when(!active, |d| d.text_color(rgb(t::TEXT_MUTED)).hover(|d| d.bg(rgb(t::NAV_HOVER)).text_color(rgb(t::TEXT_STRONG))))
+                            .when(active, |d| d.bg(rgb(win::PILL)).text_color(rgb(win::TITLE)))
+                            .when(!active, |d| d.text_color(rgb(win::MUTED)).hover(|d| d.bg(rgb(win::HOVER)).text_color(rgb(win::TITLE))))
+                            .child(
+                                div()
+                                    .font(t::icon_font())
+                                    .text_size(px(12.))
+                                    .text_color(rgb(if active { win::MUTED } else { win::GLYPH }))
+                                    .child(icon::TERMINAL),
+                            )
                             .child(label)
-                            .when(panes > 1, |d| {
-                                d.child(
-                                    div()
-                                        .px(px(6.))
-                                        .rounded(px(5.))
-                                        .bg(rgb(t::BORDER))
-                                        .text_size(px(11.))
-                                        .text_color(rgb(t::TEXT_MUTED))
-                                        .child(format!("{panes} panes")),
-                                )
-                            })
+                            .when(panes > 1, |d| d.child(div().text_size(px(11.)).text_color(rgb(win::DIM)).child(format!("{panes}"))))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(group, Some(i), cx)))
                     })
                     .collect()
             })
             .unwrap_or_default();
-        let cwd = group.map(|g| sessions::tilde(&g.cwd)).unwrap_or_default();
-        let button = |id: &'static str, glyph: &'static str, tip: &'static str| {
-            div()
-                .id(id)
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(t::R_BUTTON))
-                .cursor_pointer()
-                .text_color(rgb(t::TEXT_MUTED))
-                .hover(|d| d.bg(rgb(t::BUTTON_HOVER)).text_color(rgb(t::TEXT_STRONG)))
-                .font(t::icon_font())
-                .text_size(px(13.))
-                .child(glyph)
-                .tooltip(move |_, cx| sessions::tooltip(tip, cx))
-        };
         div()
-            .h(px(48.))
+            .h(px(44.))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.))
-            .px(px(GAP + 2.))
-            .bg(rgb(t::BG))
-            .child(div().id("tabs").flex().gap(px(4.)).overflow_x_scroll().children(tabs))
-            .child(button("new-tab", icon::PLUS, "New tab  ⌘T").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))))
-            .child(div().flex_1())
+            .gap(px(2.))
+            .pr(px(win::GAP))
+            .child(div().id("tabs").flex().gap(px(2.)).overflow_x_scroll().children(tabs))
             .child(
-                div()
-                    .mr(px(8.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .font_family(terminal::FONT_FAMILY)
-                    .text_size(px(11.))
-                    .text_color(rgb(t::TEXT_DIM))
-                    .child(cwd),
+                icon_button("new-tab", icon::PLUS, "New tab  ⌘T", 26.)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))),
             )
-            .child(button("split-right", icon::SPLIT_RIGHT, "Split right  ⌘D").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.split(Dir::Row, cx))))
-            .child(button("split-down", icon::SPLIT_DOWN, "Split down  ⌘⇧D").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.split(Dir::Column, cx))))
     }
 
     fn node_view(&self, node: &Node, focused: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -701,7 +681,7 @@ impl Relay {
             Node::Pane(id) => self.pane_view(id, id == focused, cx),
             Node::Split { dir, children, sizes } => {
                 let row = *dir == Dir::Row;
-                let mut d = div().size_full().flex().gap(px(GAP)).when(!row, |d| d.flex_col());
+                let mut d = div().size_full().flex().gap(px(win::GAP)).when(!row, |d| d.flex_col());
                 for (child, share) in children.iter().zip(sizes) {
                     let mut cell = div().flex_basis(relative(0.)).min_w_0().min_h_0().flex();
                     cell.style().flex_grow = Some(*share);
@@ -712,22 +692,52 @@ impl Relay {
         }
     }
 
+    /// A pane is a card with a slim header: what runs in it and where, and,
+    /// on the focused or hovered pane, split and close.
     fn pane_view(&self, id: &str, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.term.views.get(id).cloned() else { return div().into_any_element() };
         let info = self.term.info(id);
         let label = info.map(sessions::tab_label).unwrap_or_default();
         let cwd = info.map(|s| sessions::tilde(&s.cwd)).unwrap_or_default();
-        let (pick, close) = (id.to_string(), id.to_string());
+        let (pick, close, right, down) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
+        let hover: SharedString = format!("pane-{id}").into();
+        let tools = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .when(!focused, |d| d.invisible().group_hover(hover.clone(), |d| d.visible()))
+            .child(icon_button(format!("pane-right-{id}"), icon::SPLIT_RIGHT, "Split right  ⌘D", 22.).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.focus_shell(&right, cx);
+                    this.split(Dir::Row, cx);
+                },
+            )))
+            .child(icon_button(format!("pane-down-{id}"), icon::SPLIT_DOWN, "Split down  ⌘⇧D", 22.).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.focus_shell(&down, cx);
+                    this.split(Dir::Column, cx);
+                },
+            )))
+            .child(icon_button(format!("pane-close-{id}"), icon::CLOSE, "Close  ⌘W", 22.).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.close_shell(&close, cx);
+                },
+            )));
         div()
             .id(SharedString::from(format!("pane-{id}")))
+            .group(hover)
             .size_full()
             .flex()
             .flex_col()
-            .rounded(px(PANE_RADIUS))
+            .rounded(px(win::R_PANE))
             .overflow_hidden()
-            .bg(rgb(terminal::BG))
+            .bg(rgb(win::PANE))
             .border_1()
-            .border_color(rgb(if focused { t::BORDER_STRONG } else { t::HAIRLINE }))
+            .border_color(rgb(if focused { win::EDGE_FOCUS } else { win::EDGE }))
             .child(
                 div()
                     .id(SharedString::from(format!("pane-head-{id}")))
@@ -736,9 +746,23 @@ impl Relay {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(12.))
-                    .bg(rgb(if focused { t::SURFACE } else { t::SIDEBAR }))
-                    .child(div().flex_none().text_color(rgb(if focused { t::TEXT_STRONG } else { t::TEXT_MUTED })).child(label))
+                    .pl(px(terminal::PADDING))
+                    .pr(px(6.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font(t::icon_font())
+                            .text_size(px(12.))
+                            .text_color(rgb(if focused { win::MUTED } else { win::GLYPH }))
+                            .child(icon::TERMINAL),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(if focused { win::TITLE } else { win::MUTED }))
+                            .child(label),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -746,31 +770,10 @@ impl Relay {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .font_family(terminal::FONT_FAMILY)
-                            .text_size(px(11.))
-                            .text_color(rgb(t::TEXT_DIM))
+                            .text_color(rgb(win::DIM))
                             .child(cwd),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("pane-close-{id}")))
-                            .size(px(20.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .text_color(rgb(t::TEXT_DIM))
-                            .hover(|d| d.bg(rgb(t::BUTTON_HOVER)).text_color(rgb(t::TEXT_STRONG)))
-                            .font(t::icon_font())
-                            .text_size(px(10.))
-                            .child(icon::CLOSE)
-                            .tooltip(|_, cx| sessions::tooltip("Close  ⌘W", cx))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.close_shell(&close, cx);
-                            })),
-                    )
+                    .child(tools)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.focus_shell(&pick, cx))),
             )
             .child(div().flex_1().min_h_0().child(view))
@@ -778,9 +781,23 @@ impl Relay {
     }
 }
 
-/// Space between panes and around them.
-const GAP: f32 = 6.0;
-const PANE_RADIUS: f32 = 10.0;
+/// A square, borderless glyph button in the terminal's window style.
+pub(crate) fn icon_button(id: impl Into<SharedString>, glyph: &'static str, tip: &'static str, size: f32) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(rgb(win::GLYPH))
+        .hover(|d| d.bg(rgb(win::HOVER)).text_color(rgb(win::TITLE)))
+        .font(t::icon_font())
+        .text_size(px(if size < 24. { 11. } else { 13. }))
+        .child(glyph)
+        .tooltip(move |_, cx| sessions::tooltip(tip, cx))
+}
 
 #[cfg(test)]
 mod tests {
