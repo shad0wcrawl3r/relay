@@ -724,6 +724,14 @@ impl TextInput {
     pub fn text(&self) -> &str {
         &self.content
     }
+
+    /// Replaces the text, cursor at the end. Doesn't emit Changed.
+    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.content = text.into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.marked_range = None;
+        cx.notify();
+    }
 }
 
 /// The input's keys. They only apply while an input has focus.

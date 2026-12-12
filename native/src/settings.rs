@@ -1,0 +1,396 @@
+//! Settings through relay-core: SettingsService.Get / Save, as Settings.tsx.
+//! The fields here are the ones that are plain values (sync, agent, lock,
+//! terminal); sign-ins, keys, AI and logs stay in the Relay app until their
+//! own pieces move (they need dialogs, the browser and the keychain flows).
+//! Save sends the whole form back, secrets blank, which Go reads as "keep".
+
+use gpui::{ClickEvent, Context, Entity, Subscription, Window, div, prelude::*, px, rgb};
+use serde_json::{Value, json};
+
+use crate::theme as t;
+use crate::ui::input::{InputEvent, TextInput};
+use crate::Relay;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Text,
+    /// A whole number, at least this.
+    Number(i64),
+}
+
+pub struct Field {
+    pub key: &'static str,
+    pub section: &'static str,
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub kind: Kind,
+    pub input: Entity<TextInput>,
+}
+
+pub const FIELDS: &[(&str, &str, &str, &str, Kind)] = &[
+    ("syncInterval", "Plane", "Sync every", "Seconds between Plane syncs (minimum 30). Plane rate-limits API calls.", Kind::Number(30)),
+    ("agentName", "Agent", "Comment author", "Plane display name the agent comments as. Bot accounts are always treated as the agent.", Kind::Text),
+    ("agentLabel", "Agent", "Agent label", "Items with this label get the “agent” tag.", Kind::Text),
+    ("autoLockMinutes", "Privacy", "Lock again after", "Minutes after unlocking. Quitting Relay locks everything.", Kind::Number(1)),
+    ("terminalShell", "Terminal", "Shell", "Used for new sessions; empty uses your login shell. Open ones keep their shell.", Kind::Text),
+];
+
+pub struct SettingsView {
+    /// SettingsService.Get's reply, as sent.
+    pub saved: Value,
+    pub fields: Vec<Field>,
+    pub tmux_keys: bool,
+    /// The tmux config Relay found; empty when there's none.
+    pub tmux_conf: String,
+    pub saving: bool,
+    pub error: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+fn as_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The SettingsInput Go's Save expects, from what Get sent and the edits.
+/// Secrets go back empty: Go keeps the saved ones.
+pub fn save_input(saved: &Value, edits: &[(&str, Kind, String)], tmux_keys: bool) -> Result<Value, String> {
+    let g = |k: &str| saved.get(k).cloned().unwrap_or(Value::Null);
+    let mut input = json!({
+        "planeBaseUrl": g("planeBaseUrl"),
+        "planeAppUrl": g("planeAppUrl"),
+        "planeClientId": g("planeClientId"),
+        "planeSecret": "",
+        "planeWorkspace": g("planeWorkspace"),
+        "planeRedirectPort": g("planeRedirectPort"),
+        "planeScope": g("planeScope"),
+        "devtoKey": "",
+        "syncInterval": g("syncInterval"),
+        "agentName": g("agentName"),
+        "agentLabel": g("agentLabel"),
+        "terminalTmuxKeys": tmux_keys,
+        "terminalShell": g("terminalShell"),
+        "autoLockMinutes": g("autoLockMinutes"),
+    });
+    for (key, kind, text) in edits {
+        let text = text.trim();
+        input[*key] = match kind {
+            Kind::Text => Value::String(text.to_string()),
+            Kind::Number(min) => match text.parse::<i64>() {
+                Ok(n) if n >= *min => json!(n),
+                _ => return Err(format!("{} needs a whole number, at least {min}.", label_for(key))),
+            },
+        };
+    }
+    Ok(input)
+}
+
+fn label_for(key: &str) -> &'static str {
+    FIELDS.iter().find(|f| f.0 == key).map(|f| f.2).unwrap_or("This field")
+}
+
+impl Relay {
+    /// Loads Settings the first time the view opens.
+    pub(crate) fn load_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() || self.settings_loading {
+            return;
+        }
+        let Some(core) = self.plane.core.clone() else { return };
+        self.settings_loading = true;
+        let get = core.call("SettingsService.Get", vec![]);
+        let tmux = core.get::<String>("TerminalService.TmuxConfig", vec![]);
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let saved = get.await;
+            let tmux_conf = tmux.await.unwrap_or_default();
+            cx.update_window(handle, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.settings_loading = false;
+                    match saved {
+                        Ok(v) => this.settings = Some(this.settings_view(v, tmux_conf, window, cx)),
+                        Err(e) => this.toast(format!("Couldn't load settings: {e:#}"), true, true, cx),
+                    }
+                    cx.notify();
+                })
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn settings_view(&mut self, saved: Value, tmux_conf: String, window: &mut Window, cx: &mut Context<Self>) -> SettingsView {
+        let mut subs = vec![];
+        let fields = FIELDS
+            .iter()
+            .map(|&(key, section, label, hint, kind)| {
+                let text = as_text(saved.get(key).unwrap_or(&Value::Null));
+                let input = cx.new(|cx| {
+                    let mut i = TextInput::new("", cx);
+                    i.set_text(text, cx);
+                    i
+                });
+                subs.push(cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Submit => this.save_settings(window, cx),
+                    InputEvent::Changed => cx.notify(),
+                    _ => {}
+                }));
+                Field { key, section, label, hint, kind, input }
+            })
+            .collect();
+        SettingsView {
+            tmux_keys: saved.get("terminalTmuxKeys").and_then(Value::as_bool).unwrap_or(false),
+            saved,
+            fields,
+            tmux_conf,
+            saving: false,
+            error: None,
+            _subs: subs,
+        }
+    }
+
+    fn settings_edits(&self, cx: &Context<Self>) -> Vec<(&'static str, Kind, String)> {
+        let Some(s) = &self.settings else { return vec![] };
+        s.fields.iter().map(|f| (f.key, f.kind, f.input.read(cx).text().to_string())).collect()
+    }
+
+    fn settings_dirty(&self, cx: &Context<Self>) -> bool {
+        let Some(s) = &self.settings else { return false };
+        let tmux = s.saved.get("terminalTmuxKeys").and_then(Value::as_bool).unwrap_or(false) != s.tmux_keys;
+        tmux || self
+            .settings_edits(cx)
+            .iter()
+            .any(|(k, _, text)| as_text(s.saved.get(*k).unwrap_or(&Value::Null)) != text.trim())
+    }
+
+    fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let edits = self.settings_edits(cx);
+        let Some(core) = self.plane.core.clone() else { return };
+        let Some(s) = self.settings.as_mut() else { return };
+        if s.saving {
+            return;
+        }
+        let input = match save_input(&s.saved, &edits, s.tmux_keys) {
+            Ok(v) => v,
+            Err(e) => {
+                s.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        s.saving = true;
+        s.error = None;
+        cx.notify();
+        let call = core.call("SettingsService.Save", vec![input]);
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            cx.update_window(handle, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    let tmux_conf = this.settings.as_ref().map(|s| s.tmux_conf.clone()).unwrap_or_default();
+                    match res {
+                        Ok(v) => {
+                            this.settings = Some(this.settings_view(v, tmux_conf, window, cx));
+                            this.toast("Settings saved", false, false, cx);
+                        }
+                        Err(e) => {
+                            if let Some(s) = this.settings.as_mut() {
+                                s.saving = false;
+                                s.error = Some(format!("Couldn't save: {e:#}"));
+                            }
+                        }
+                    }
+                    cx.notify();
+                })
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn row(label: &str, hint: impl Into<String>, control: impl IntoElement) -> gpui::Div {
+        div()
+            .flex()
+            .gap(px(24.))
+            .py(px(10.))
+            .child(
+                div()
+                    .w(px(220.))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_color(rgb(t::TEXT)).child(label.to_string()))
+                    .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(hint.into())),
+            )
+            .child(div().flex_1().min_w_0().child(control))
+    }
+
+    fn section_title(title: &str) -> gpui::Div {
+        div().pt(px(18.)).pb(px(4.)).border_b_1().border_color(rgb(t::BORDER)).text_color(rgb(t::TEXT_STRONG)).child(title.to_string())
+    }
+
+    pub(crate) fn settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(s) = &self.settings else {
+            let msg = if self.plane.core.is_none() { "Settings need relay-core." } else { "Loading…" };
+            return div().p(px(28.)).text_color(rgb(t::TEXT_DIM)).child(msg).into_any_element();
+        };
+        let get = |k: &str| as_text(s.saved.get(k).unwrap_or(&Value::Null));
+        let connected = s.saved.get("planeConnected").and_then(Value::as_bool).unwrap_or(false);
+        let mut body = div().flex().flex_col();
+        let mut section = "";
+        for f in &s.fields {
+            if f.section != section {
+                section = f.section;
+                body = body.child(Self::section_title(section));
+                if section == "Plane" {
+                    let conn = if connected {
+                        format!("Connected to {}", get("connectedSlug"))
+                    } else {
+                        "Not connected. Connect in the Relay app for now.".to_string()
+                    };
+                    body = body.child(Self::row("Connection", "Signing in and out moves here later.", div().text_color(rgb(t::TEXT_MUTED)).child(conn)));
+                }
+            }
+            let input = div()
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(t::R_BUTTON))
+                .border_1()
+                .border_color(rgb(t::BORDER_STRONG))
+                .bg(rgb(t::BG))
+                .child(f.input.clone());
+            body = body.child(Self::row(f.label, f.hint, input));
+        }
+        let has_conf = !s.tmux_conf.is_empty();
+        let tmux_hint = if has_conf {
+            format!("Reads the prefix and bindings from {} on top of tmux's defaults.", s.tmux_conf)
+        } else {
+            "No tmux config found (~/.tmux.conf or ~/.config/tmux/tmux.conf). Relay uses tmux's default keys.".to_string()
+        };
+        let on = s.tmux_keys;
+        let checkbox = div()
+            .id("tmux-keys")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .when(has_conf, |d| d.cursor_pointer())
+            .when(!has_conf, |d| d.opacity(0.5))
+            .child(
+                div()
+                    .size(px(16.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(if on { 0x3b82f6 } else { t::BORDER_STRONG }))
+                    .when(on, |d| d.bg(rgb(0x3b82f6)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.))
+                    .text_color(rgb(t::TEXT_STRONG))
+                    .when(on, |d| d.child("✓")),
+            )
+            .child("Use my tmux config")
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(s) = this.settings.as_mut().filter(|_| has_conf) {
+                    s.tmux_keys = !s.tmux_keys;
+                    cx.notify();
+                }
+            }));
+        body = body.child(Self::row("tmux keybindings", tmux_hint, checkbox));
+
+        body = body.child(Self::section_title("Storage"));
+        body = body.child(Self::row("Config file", "Settings live here; secrets are in the keychain.", div().text_color(rgb(t::TEXT_MUTED)).child(get("configPath"))));
+        body = body.child(Self::row("Posts", "Your Dev.to drafts, as markdown files.", div().text_color(rgb(t::TEXT_MUTED)).child(get("postsDir"))));
+        let secrets = get("secretsFile");
+        if !secrets.is_empty() {
+            body = body.child(Self::row(
+                "Secrets file",
+                "No keychain here, so secrets are in this file (readable only by you).",
+                div().text_color(rgb(t::WARN)).child(secrets),
+            ));
+        }
+
+        let dirty = self.settings_dirty(cx);
+        let save = div()
+            .id("settings-save")
+            .px(px(14.))
+            .py(px(7.))
+            .rounded(px(t::R_BUTTON))
+            .when(dirty && !s.saving, |d| d.cursor_pointer().bg(rgb(t::TEXT_STRONG)).text_color(rgb(t::BG)))
+            .when(!dirty || s.saving, |d| d.bg(rgb(t::SURFACE)).text_color(rgb(t::TEXT_DIM)))
+            .child(if s.saving { "Saving…" } else { "Save" })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if dirty {
+                    this.save_settings(window, cx);
+                }
+            }));
+
+        div()
+            .id("settings")
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(28.))
+            .child(
+                div()
+                    .max_w(px(760.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_size(px(20.)).text_color(rgb(t::TEXT_STRONG)).child("Settings"))
+                    .child(div().text_color(rgb(t::TEXT_DIM)).child(
+                        "Sign-ins, keys, AI, privacy picks and logs are still in the Relay app; they move here with their views.",
+                    ))
+                    .child(body)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .pt(px(18.))
+                            .child(save)
+                            .when_some(s.error.clone(), |d, e| d.child(div().text_color(rgb(t::DANGER)).child(e))),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved() -> Value {
+        json!({
+            "planeBaseUrl": "https://api.plane.so", "planeAppUrl": "https://app.plane.so", "planeClientId": "cid",
+            "planeSecretSet": true, "planeWorkspace": "ws", "planeRedirectPort": 4917, "planeScope": "read write",
+            "devtoKeySet": true, "syncInterval": 120, "agentName": "Claude", "agentLabel": "agent",
+            "terminalTmuxKeys": false, "terminalShell": "", "autoLockMinutes": 15,
+        })
+    }
+
+    #[test]
+    fn save_sends_the_whole_form_with_secrets_blank() {
+        let edits = [("syncInterval", Kind::Number(30), " 300 ".to_string()), ("agentName", Kind::Text, "Bot".to_string())];
+        let input = save_input(&saved(), &edits, true).unwrap();
+        assert_eq!(input["syncInterval"], 300);
+        assert_eq!(input["agentName"], "Bot");
+        assert_eq!(input["agentLabel"], "agent");
+        assert_eq!(input["planeClientId"], "cid");
+        assert_eq!(input["planeRedirectPort"], 4917);
+        assert_eq!(input["terminalTmuxKeys"], true);
+        // Blank means "keep the saved one" to Go; the UI never holds secrets.
+        assert_eq!(input["planeSecret"], "");
+        assert_eq!(input["devtoKey"], "");
+    }
+
+    #[test]
+    fn numbers_below_the_minimum_are_refused() {
+        for bad in ["10", "abc", ""] {
+            let err = save_input(&saved(), &[("syncInterval", Kind::Number(30), bad.to_string())], false).unwrap_err();
+            assert!(err.starts_with("Sync every"), "{err}");
+        }
+    }
+}

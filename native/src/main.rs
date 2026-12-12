@@ -9,6 +9,8 @@ mod core;
 mod html;
 mod palette;
 mod plane;
+mod prefs;
+mod settings;
 mod shortcuts;
 mod sidebar;
 mod terminal;
@@ -103,6 +105,12 @@ pub struct Relay {
     shortcuts_open: bool,
     /// When G was pressed, for the G A chord.
     g_at: Option<Instant>,
+    /// What was last saved, once the saved prefs have loaded; nothing is
+    /// saved before then, so a launch can't overwrite them.
+    saved: Option<prefs::Prefs>,
+    /// The Settings form, once loaded.
+    settings: Option<settings::SettingsView>,
+    settings_loading: bool,
 }
 
 /// Plane data from relay-core, or the fixture without it.
@@ -173,8 +181,32 @@ impl Relay {
             palette: None,
             shortcuts_open: false,
             g_at: None,
+            saved: None,
+            settings: None,
+            settings_loading: false,
         };
         relay.go(route, window, cx);
+        // The saved view and sidebar, unless RELAY_SPIKE_TAB picked one.
+        if let Some(core) = relay.plane.core.clone() {
+            let forced = std::env::var_os("RELAY_SPIKE_TAB").is_some();
+            let get = core.get::<prefs::Prefs>("PrefsService.Get", vec![]);
+            let handle = window.window_handle();
+            cx.spawn(async move |this, cx| {
+                let saved = get.await.unwrap_or_default();
+                cx.update_window(handle, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.rail = saved.rail;
+                        if let (false, Some(r)) = (forced, saved.route()) {
+                            this.go(r, window, cx);
+                        }
+                        this.saved = Some(saved);
+                        this.save_prefs(cx);
+                    })
+                })
+                .ok();
+            })
+            .detach();
+        }
         // RELAY_SPIKE_PALETTE=1 opens ⌘K at launch (for screenshots).
         if std::env::var_os("RELAY_SPIKE_PALETTE").is_some() {
             relay.open_palette(window, cx);
@@ -253,7 +285,30 @@ impl Relay {
             (Route::Terminal, Some(term)) => term.read(cx).focus_handle(cx).focus(window, cx),
             _ => self.focus.focus(window, cx),
         }
+        if self.route == Route::Settings {
+            self.load_settings(window, cx);
+        }
+        self.save_prefs(cx);
         cx.notify();
+    }
+
+    fn toggle_rail(&mut self, cx: &mut Context<Self>) {
+        self.rail = !self.rail;
+        self.save_prefs(cx);
+        cx.notify();
+    }
+
+    /// Saves the view and sidebar when they changed. Failures only cost the
+    /// next launch its view, so they aren't shown.
+    fn save_prefs(&mut self, cx: &mut Context<Self>) {
+        let (Some(saved), Some(core)) = (&self.saved, &self.plane.core) else { return };
+        let now = prefs::Prefs::new(&self.route, self.rail);
+        if *saved == now {
+            return;
+        }
+        let call = core.call("PrefsService.Set", vec![serde_json::to_value(&now).unwrap_or_default()]);
+        self.saved = Some(now);
+        cx.background_executor().spawn(async move { call.await.ok() }).detach();
     }
 
     /// The projects as the sidebar lists them (1…9 follow this order).
@@ -559,7 +614,7 @@ impl Relay {
             Route::Posts => self.placeholder("Posts", "step 5, the editor and Dev.to,").into_any_element(),
             Route::Buffer => self.placeholder("Buffer", "step 6").into_any_element(),
             Route::Timeline => self.placeholder("Timeline", "step 6").into_any_element(),
-            Route::Settings => self.placeholder("Settings", "the rest of step 2").into_any_element(),
+            Route::Settings => self.settings_page(cx),
         }
     }
 
@@ -684,10 +739,7 @@ impl Render for Relay {
             .track_focus(&self.focus)
             .key_context("Relay")
             .on_action(|_: &CloseWindow, window: &mut Window, _: &mut App| window.remove_window())
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.rail = !this.rail;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_rail(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &SyncNow, _, cx| this.sync_now(cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {

@@ -81,9 +81,15 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   (`PlaneService.Create`, Tab for another project), views and commands below.
   Single-key navigation only fires when the frame itself has focus.
 - **⌘? sheet** (`shortcuts.rs`) lists only keys the native app handles.
-- **Still to do in step 2:** Settings through the core, and remembering the
-  route. Both need somewhere to keep UI prefs: through the core and the vault,
-  since everything Relay writes goes through `internal/vault`.
+- **Remembered view and sidebar** (`uiprefs.go`, `native/src/prefs.rs`):
+  relay-core's `PrefsService` keeps them vault-encrypted in `ui-prefs.json`,
+  IDs only; Go never stores a private project's board.
+- **Settings** (`native/src/settings.rs`) through `SettingsService.Get`/`Save`:
+  sync interval, agent, lock timeout, shell and tmux keys, with the Plane
+  connection and storage paths shown. Sign-ins, keys, AI, privacy picks and
+  logs stay in the Relay app until their dialogs and flows move.
+- Step 2 is done apart from those Settings sections, which move with the views
+  they belong to.
 - **CI:** `build.yml` skips PRs from `spike/gpui`; run Build by hand. Remove
   that condition when the branch is ready to merge.
 

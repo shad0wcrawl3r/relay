@@ -22,6 +22,7 @@ type services struct {
 	term     *TerminalService
 	guide    *GuideService
 	update   *UpdateService
+	prefs    *PrefsService
 }
 
 // newServices loads secrets and config, then builds the services. Nothing
@@ -55,6 +56,7 @@ func newServices() *services {
 		term:     NewTerminalService(),
 		guide:    &GuideService{},
 		update:   NewUpdateService(),
+		prefs:    newPrefsService(planeSvc),
 	}
 }
 
@@ -72,5 +74,6 @@ func (s *services) named() map[string]any {
 		"TerminalService": s.term,
 		"GuideService":    s.guide,
 		"UpdateService":   s.update,
+		"PrefsService":    s.prefs,
 	}
 }

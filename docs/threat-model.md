@@ -173,6 +173,10 @@ OAuth sign-in.
   Writes are refused, in the UI and in Go, until the first live sync replaces
   it.
 - Buffer's cache is encrypted and dropped on sign-out.
+- The native app's remembered view and sidebar (`ui-prefs.json`, `uiprefs.go`)
+  are encrypted too and hold only a view name and a project ID. A private
+  project's board is never stored, so the file can't show which private
+  project was open.
 
 ### Release and supply chain
 

@@ -127,10 +127,7 @@ impl Relay {
                 "rail",
                 if rail { icon::EXPAND } else { icon::COLLAPSE },
                 cx,
-                Box::new(|this, _, cx| {
-                    this.rail = !this.rail;
-                    cx.notify();
-                }),
+                Box::new(|this, _, cx| this.toggle_rail(cx)),
             ));
 
         let attention = plane_on.then(|| {
