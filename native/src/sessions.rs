@@ -66,27 +66,11 @@ pub fn summary(list: &[Info]) -> String {
     out
 }
 
-/// What to show after `gone` (shown in `old`) left: the nearest live session
-/// at or after its place, else before it. None means start a new one.
-pub fn next_to_show(old: &[Info], new: &[Info], gone: Option<&str>) -> Option<String> {
-    let at = gone.and_then(|g| old.iter().position(|s| s.id == g)).unwrap_or(0).min(new.len());
-    let live = |s: &&Info| s.status != Status::Exited;
-    new[at..].iter().find(live).or_else(|| new[..at].iter().rev().find(live)).map(|s| s.id.clone())
-}
-
-/// The session `step` places from `id`, wrapping.
-pub fn step(list: &[Info], id: Option<&str>, step: isize) -> Option<String> {
-    if list.is_empty() {
-        return None;
-    }
-    let n = list.len() as isize;
-    let at = id.and_then(|i| list.iter().position(|s| s.id == i)).map_or(0, |p| p as isize + step);
-    Some(list[at.rem_euclid(n) as usize].id.clone())
-}
-
 impl Relay {
-    pub(crate) fn sessions_view(&self, shown: Option<&str>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let list = self.visible_sessions();
+    pub(crate) fn sessions_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let list = self.term.visible();
+        let shown = self.term.focused();
+        let shown = shown.as_deref();
         let header = div()
             .h(px(48.))
             .flex_none()
@@ -110,11 +94,11 @@ impl Relay {
                     .font(t::icon_font())
                     .text_size(px(12.))
                     .child(icon::PLUS)
-                    .tooltip(|_, cx| tooltip("New session  ⌘T", cx))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_session_here(window, cx))),
+                    .tooltip(|_, cx| tooltip("New tab  ⌘T", cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))),
             );
 
-        let rows = list.iter().map(|s| {
+        let row = |s: &Info, cx: &mut Context<Self>| {
             let active = shown == Some(s.id.as_str());
             let (note, color) = meta(s);
             let dot = if s.status == Status::Exited && s.exit_code != Some(0) { t::DANGER } else { color };
@@ -171,9 +155,9 @@ impl Relay {
                                         .font(t::icon_font())
                                         .text_size(px(10.))
                                         .child(icon::CLOSE)
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.close_session(&close_id, window, cx);
+                                            this.close_session(&close_id, cx);
                                         })),
                                 ),
                         )
@@ -188,8 +172,32 @@ impl Relay {
                                 .child(subline(s)),
                         ),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.show_session(show_id.clone(), window, cx)))
-        });
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_session(show_id.clone(), cx)))
+        };
+        // In this tab, then other tabs, then the background.
+        let tab_of = |s: &Info| self.term.tab_of(&s.id);
+        let groups = [
+            ("In this tab", list.iter().filter(|s| tab_of(s) == Some(self.term.active)).collect::<Vec<_>>()),
+            ("Other tabs", list.iter().filter(|s| tab_of(s).is_some_and(|i| i != self.term.active)).collect()),
+            ("Background", list.iter().filter(|s| tab_of(s).is_none()).collect()),
+        ];
+        let mut rows = vec![];
+        for (title, items) in groups {
+            if items.is_empty() {
+                continue;
+            }
+            rows.push(
+                div()
+                    .px(px(10.))
+                    .pt(px(10.))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .text_color(rgb(t::TEXT_DIM))
+                    .child(format!("{title} · {}", items.len()))
+                    .into_any_element(),
+            );
+            rows.extend(items.into_iter().map(|s| row(s, cx).into_any_element()));
+        }
 
         div()
             .w(px(SESSIONS_WIDTH))
@@ -215,12 +223,12 @@ impl Relay {
                     .flex_col()
                     .gap(px(4.))
                     .child(div().text_color(rgb(t::TEXT_MUTED)).child(summary(&list)))
-                    .child("Sessions keep running when you switch views. Quitting Relay ends them."),
+                    .child("Sessions keep running in the background and when you switch views. Quitting Relay ends them."),
             )
     }
 }
 
-fn tooltip(text: &'static str, cx: &mut gpui::App) -> gpui::AnyView {
+pub(crate) fn tooltip(text: &'static str, cx: &mut gpui::App) -> gpui::AnyView {
     cx.new(|_| Tip(text)).into()
 }
 
@@ -286,24 +294,5 @@ mod tests {
         assert_eq!(ended(&crash).unwrap(), "The shell crashed: Segmentation fault: 11");
         assert_eq!(ended(&s("c", Status::Exited, Some(3))).unwrap(), "The shell exited with code 3");
         assert_eq!(ended(&s("d", Status::Idle, None)), None);
-    }
-
-    #[test]
-    fn closing_shows_the_nearest_live_session() {
-        let old = [s("a", Status::Idle, None), s("b", Status::Idle, None), s("c", Status::Exited, Some(0)), s("d", Status::Idle, None)];
-        let without = |id: &str| old.iter().filter(|x| x.id != id).cloned().collect::<Vec<_>>();
-        assert_eq!(next_to_show(&old, &without("b"), Some("b")).as_deref(), Some("d"), "skips the exited one after it");
-        assert_eq!(next_to_show(&old, &without("d"), Some("d")).as_deref(), Some("b"), "the last goes back");
-        assert_eq!(next_to_show(&old, &[s("c", Status::Exited, Some(0))], Some("a")), None, "none live: a new one");
-        assert_eq!(next_to_show(&[], &old, None).as_deref(), Some("a"), "at launch, the first");
-    }
-
-    #[test]
-    fn stepping_wraps() {
-        let list = [s("a", Status::Idle, None), s("b", Status::Idle, None), s("c", Status::Idle, None)];
-        assert_eq!(step(&list, Some("c"), 1).as_deref(), Some("a"));
-        assert_eq!(step(&list, Some("a"), -1).as_deref(), Some("c"));
-        assert_eq!(step(&list, None, 1).as_deref(), Some("a"));
-        assert_eq!(step(&[], None, 1), None);
     }
 }

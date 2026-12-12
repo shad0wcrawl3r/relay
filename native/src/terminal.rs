@@ -4,6 +4,8 @@
 //! shell's queries; the host's headless one stays quiet.
 
 use std::ops::Range;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::termhost::TermHost;
@@ -69,22 +71,25 @@ pub struct TerminalView {
     term: Arc<FairMutex<Term<Listener>>>,
     parser: Processor<StdSyncHandler>,
     host: Arc<TermHost>,
-    /// The session shown; None until the host has made or found one.
-    pub id: Option<String>,
+    /// The session this pane shows, for its whole life.
+    pub id: String,
     size: TermSize,
-    focus: FocusHandle,
+    /// Attached once the pane knows its size, so the snapshot comes at it.
+    attached: bool,
+    pub focus: FocusHandle,
     title: Option<String>,
     scroll_px: f32,
-    /// Why the shown session's shell ended, when it has and it's kept (the
-    /// setting is off, or it crashed). Its output stays; input is off.
+    /// Why the session's shell ended, when it has and it's kept (the setting
+    /// is off, or it crashed). Its output stays; input is off.
     pub ended: Option<String>,
-    /// Width of everything left of the pane (sidebars), set by Relay.
-    pub left: f32,
+    /// The text area's size as last painted, to notice a resize.
+    painted: Rc<Cell<(f32, f32)>>,
+    cell_width: f32,
 }
 
 impl TerminalView {
-    /// A pane on the host; `show` picks its session.
-    pub fn new(host: Arc<TermHost>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    /// A pane on one of the host's sessions.
+    pub fn new(host: Arc<TermHost>, id: String, cx: &mut App) -> Entity<Self> {
         let (tx, rx) = async_channel::unbounded();
         let size = TermSize { cols: 80, lines: 24 };
         let term = Arc::new(FairMutex::new(Term::new(Config::default(), &size, Listener(tx))));
@@ -110,39 +115,26 @@ impl TerminalView {
                 }
             })
             .detach();
-            let focus = cx.focus_handle();
-            focus.focus(window, cx);
-            Self { term, parser: Processor::new(), host, id: None, size, focus, title: None, scroll_px: 0.0, ended: None, left: 0.0 }
+            Self {
+                term,
+                parser: Processor::new(),
+                host,
+                id,
+                size,
+                attached: false,
+                focus: cx.focus_handle(),
+                title: None,
+                scroll_px: 0.0,
+                ended: None,
+                painted: Rc::new(Cell::new((0.0, 0.0))),
+                cell_width: 8.0,
+            }
         })
     }
 
-    /// Shows a session: sizes it to this pane, then attaches. The host
-    /// answers with a snapshot (which starts with a reset) and live output.
-    pub fn show(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Some(old) = self.id.take() {
-            if old != id {
-                let _ = self.host.detach(&old);
-            }
-        }
-        // A fresh parser: the old session may have stopped mid-sequence.
-        self.parser = Processor::new();
-        self.ended = None;
-        self.title = None;
-        self.scroll_px = 0.0;
-        let _ = self.host.resize(&id, self.size.cols as u16, self.size.lines as u16);
-        let _ = self.host.attach(&id);
-        self.id = Some(id);
-        cx.notify();
-    }
-
-    /// Shows nothing: the last session went.
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        if let Some(old) = self.id.take() {
-            let _ = self.host.detach(&old);
-        }
-        self.ended = None;
-        self.title = None;
-        cx.notify();
+    /// The pane is going: stop the host sending its output here.
+    pub fn release(&self) {
+        let _ = self.host.detach(&self.id);
     }
 
     /// Output or a snapshot for the shown session.
@@ -174,8 +166,8 @@ impl TerminalView {
     }
 
     fn send(&self, bytes: Vec<u8>) {
-        if let (Some(id), None) = (&self.id, &self.ended) {
-            let _ = self.host.input(id, bytes);
+        if self.ended.is_none() {
+            let _ = self.host.input(&self.id, bytes);
         }
     }
 
@@ -238,16 +230,20 @@ impl TerminalView {
     }
 
     /// Fit the grid to the space the pane has.
-    fn fit(&mut self, width: Pixels, height: Pixels, cell_width: f32) {
-        let cols = ((f32::from(width) - 2.0 * PADDING) / cell_width).floor().max(2.0) as usize;
-        let lines = ((f32::from(height) - 2.0 * PADDING) / LINE_HEIGHT).floor().max(1.0) as usize;
-        if cols == self.size.cols && lines == self.size.lines {
-            return;
+    /// Sizes the terminal to its text area (as painted), and attaches the
+    /// first time.
+    fn fit(&mut self, width: f32, height: f32) {
+        let cols = (width / self.cell_width).floor().max(2.0) as usize;
+        let lines = (height / LINE_HEIGHT).floor().max(1.0) as usize;
+        if cols != self.size.cols || lines != self.size.lines {
+            self.size = TermSize { cols, lines };
+            self.term.lock().resize(self.size);
+            let _ = self.host.resize(&self.id, cols as u16, lines as u16);
         }
-        self.size = TermSize { cols, lines };
-        self.term.lock().resize(self.size);
-        if let Some(id) = &self.id {
-            let _ = self.host.resize(id, cols as u16, lines as u16);
+        if !self.attached {
+            self.attached = true;
+            let _ = self.host.resize(&self.id, cols as u16, lines as u16);
+            let _ = self.host.attach(&self.id);
         }
     }
 }
@@ -271,9 +267,11 @@ impl Render for TerminalView {
             .advance(font_id, px(FONT_SIZE), 'm')
             .map(|s| f32::from(s.width))
             .unwrap_or(8.0);
-        // The pane fills the window right of the sidebars.
-        let viewport = window.viewport_size();
-        self.fit(viewport.width - px(self.left), viewport.height, cell_width);
+        self.cell_width = cell_width;
+        // The text area's size is known when it's painted; a change is
+        // applied just after, and this pane drawn again at the new size.
+        let painted = self.painted.clone();
+        let weak = cx.weak_entity();
 
         let focused = self.focus.is_focused(window);
         let lines = self.lines(focused);
@@ -302,7 +300,18 @@ impl Render for TerminalView {
             .relative()
             .child(
                 canvas(
-                    |_, _, _| {},
+                    move |bounds, _, cx| {
+                        let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                        if painted.replace(size) != size {
+                            cx.defer(move |cx| {
+                                weak.update(cx, |v, cx| {
+                                    v.fit(size.0, size.1);
+                                    cx.notify();
+                                })
+                                .ok();
+                            });
+                        }
+                    },
                     move |bounds, _, window, cx| paint_grid(bounds, &lines, &base, cell_width, window, cx),
                 )
                 .size_full(),

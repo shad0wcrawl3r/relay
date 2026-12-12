@@ -124,7 +124,18 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   the signal; Enter restarts it, ⌘W closes it. When the shown session goes,
   the pane moves to the nearest live one, or shows "No sessions" when none
   is left (a new shell starts only at launch).
-- **Still to do in step 3:** tabs and splits, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the
+- **Tabs and splits** (`native/src/workspace.rs`, layout tree in `layout.rs`):
+  a 48px tab bar (focused session's name, "N panes" chip, + new tab, split
+  right / down), panes with a 36px header (name, process, ×) and 5px
+  gutters; the focused pane is outlined. ⌘T new tab, ⌘D / ⌘⇧D split right /
+  down, ⌘W closes the focused pane's session, ⌘] / ⌘[ panes, ⌘⇧] / ⌘⇧[ tabs.
+  The sidebar groups sessions In this tab / Other tabs / Background; a
+  click focuses one in a tab, or swaps a background one into the focused
+  pane (that pane's session goes to the background). Each pane measures
+  its own text area and attaches once it knows its size. Layout isn't
+  remembered across launches yet; a relaunch shows one live session and
+  the rest in the background. `RELAY_SPIKE_SPLITS=1` splits at launch.
+- **Still to do in step 3:** dragging gutters to resize, zoom, Warp-style blocks, the tmux keymap (`tmuxconf.go` to port), the
   shell picker.
 
 ## 3. UI toolkit: plain GPUI, our own components

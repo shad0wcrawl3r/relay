@@ -60,9 +60,12 @@ pub mod icon {
     pub const EXPAND: &str = "\u{f101}";
     pub const CLOSE: &str = "\u{f00d}";
     pub const PLUS: &str = "\u{f067}";
+    pub const SPLIT_RIGHT: &str = "\u{eb56}";
+    pub const SPLIT_DOWN: &str = "\u{eb57}";
 
     #[cfg(test)]
-    pub const ALL: [&str; 13] = [BELL, CALENDAR, PEN, LAYERS, TERMINAL, SETTINGS, SYNC, LOCK, UNLOCK, COLLAPSE, EXPAND, CLOSE, PLUS];
+    pub const ALL: [&str; 15] =
+        [BELL, CALENDAR, PEN, LAYERS, TERMINAL, SETTINGS, SYNC, LOCK, UNLOCK, COLLAPSE, EXPAND, CLOSE, PLUS, SPLIT_RIGHT, SPLIT_DOWN];
 }
 
 #[cfg(test)]

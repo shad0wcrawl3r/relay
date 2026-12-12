@@ -14,7 +14,9 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sessions;
+mod layout;
 mod terminal;
+mod workspace;
 mod termhost;
 mod theme;
 mod timing;
@@ -22,17 +24,17 @@ mod toast;
 mod ui;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, Menu, MenuItem,
+    App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Menu, MenuItem,
     TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use terminal::TerminalView;
 use theme as t;
 
-actions!(relay, [Quit, CloseWindow, CloseSession, ToggleSidebar, OpenSettings, SyncNow, OpenPalette, ShowShortcuts, NewSession, NextSession, PrevSession]);
+actions!(relay, [Quit, CloseWindow, ToggleSidebar, OpenSettings, SyncNow, OpenPalette, ShowShortcuts]);
+actions!(terminal, [NewTab, SplitRight, SplitDown, ClosePane, NextTab, PrevTab, NextPane, PrevPane]);
 
 pub const SIDEBAR_WIDTH: f32 = 220.0;
 pub const RAIL_WIDTH: f32 = 56.0;
@@ -95,23 +97,8 @@ pub struct Relay {
     /// The sidebar shows icons only (⌘\).
     rail: bool,
     focus: FocusHandle,
-    terminal: Option<Entity<TerminalView>>,
-    terminal_error: Option<String>,
-    /// relay-term-host, which owns the shells.
-    term_host: Option<Arc<termhost::TermHost>>,
-    /// A session asked for and not yet made.
-    term_pending: Option<u64>,
-    /// relay-term-host's sessions, oldest first.
-    term_sessions: Vec<term_proto::Info>,
-    /// Sessions the user closed that haven't ended yet; hidden, and removed
-    /// once they exit.
-    term_closing: std::collections::HashSet<String>,
-    /// The first sessions list has come: from then on, no session left
-    /// means an empty pane, not a new shell.
-    term_started: bool,
-    /// [terminal] CLOSE_ON_EXIT: a shell that exits is removed (a crashed
-    /// one never is). On until Settings says otherwise.
-    pub(crate) term_close_on_exit: bool,
+    /// The terminal: relay-term-host, tabs, panes.
+    term: workspace::Workspace,
     quit: QuitGuard,
     plane: PlaneView,
     toasts: toast::Toasts,
@@ -146,33 +133,9 @@ struct PlaneView {
     error: Option<String>,
 }
 
-/// The sessions to list: all but the ones the user closed.
-fn visible(all: &[term_proto::Info], closing: &std::collections::HashSet<String>) -> Vec<term_proto::Info> {
-    all.iter().filter(|s| !closing.contains(&s.id)).cloned().collect()
-}
-
 impl Relay {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (term_host, terminal, terminal_error) = match termhost::TermHost::connect() {
-            Ok((host, events)) => {
-                let host = Arc::new(host);
-                let view = TerminalView::new(host.clone(), window, cx);
-                cx.subscribe(&view, |this, view, _: &terminal::Restart, cx| {
-                    // The ended session goes; a new one with its name takes over.
-                    let Some(id) = view.read(cx).id.clone() else { return };
-                    let name = this.term_sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
-                    this.term_closing.insert(id.clone());
-                    if let Some(h) = &this.term_host {
-                        let _ = h.kill(&id);
-                    }
-                    this.new_session_named(name, cx);
-                })
-                .detach();
-                Self::watch_terminal(events, cx);
-                (Some(host), Some(view), None)
-            }
-            Err(e) => (None, None, Some(format!("{e:#}"))),
-        };
+        let term = Self::connect_terminal(cx);
         // RELAY_SPIKE_TAB=item opens on Attention (for screenshots).
         let route = match std::env::var("RELAY_SPIKE_TAB").as_deref() {
             Ok("item") => Route::Attention,
@@ -216,7 +179,7 @@ impl Relay {
         // Quitting (⌘Q, the menu, closing the window) ends the shells; a
         // crash doesn't call this, so they survive one.
         cx.on_app_quit(|this: &mut Relay, _| {
-            if let Some(h) = &this.term_host {
+            if let Some(h) = &this.term.host {
                 h.shutdown();
             }
             async {}
@@ -226,14 +189,7 @@ impl Relay {
             route: Route::Terminal,
             rail: false,
             focus: cx.focus_handle(),
-            terminal,
-            terminal_error,
-            term_host,
-            term_pending: None,
-            term_sessions: vec![],
-            term_closing: Default::default(),
-            term_started: false,
-            term_close_on_exit: true,
+            term,
             quit: QuitGuard::default(),
             plane,
             toasts: Default::default(),
@@ -272,184 +228,6 @@ impl Relay {
             relay.open_palette(window, cx);
         }
         relay
-    }
-
-    /// Routes relay-term-host's events to the pane. On the first sessions
-    /// list it reattaches to a live shell (one the last run left, after a
-    /// crash) or makes a new one.
-    fn watch_terminal(events: async_channel::Receiver<termhost::HostEvent>, cx: &mut Context<Self>) {
-        use termhost::HostEvent;
-        cx.spawn(async move |this, cx| {
-            while let Ok(ev) = events.recv().await {
-                let alive = this.update(cx, |this, cx| {
-                    let Some(view) = this.terminal.clone() else { return };
-                    match ev {
-                        HostEvent::Sessions(list) => this.sessions_changed(list, cx),
-                        HostEvent::Created { req, info } if this.term_pending == Some(req) => {
-                            this.term_pending = None;
-                            view.update(cx, |v, cx| v.show(info.id, cx));
-                        }
-                        HostEvent::Created { .. } => {}
-                        HostEvent::Output { id, data } | HostEvent::Snapshot { id, data } => {
-                            view.update(cx, |v, cx| {
-                                if v.id.as_deref() == Some(id.as_str()) {
-                                    v.feed(&data, cx);
-                                }
-                            });
-                        }
-                        HostEvent::Error(e) => {
-                            this.term_pending = None;
-                            this.toast(format!("Terminal: {e}"), true, true, cx);
-                        }
-                        HostEvent::Closed => {
-                            this.terminal_error = Some("relay-term-host stopped. Restart Relay to get your terminal back.".into());
-                            this.terminal = None;
-                            this.term_host = None;
-                            cx.notify();
-                        }
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// The sessions that are listed: not ones being closed.
-    fn visible_sessions(&self) -> Vec<term_proto::Info> {
-        visible(&self.term_sessions, &self.term_closing)
-    }
-
-    fn shown_session(&self, cx: &App) -> Option<String> {
-        self.terminal.as_ref().and_then(|v| v.read(cx).id.clone())
-    }
-
-    /// A new sessions list. A closed session is removed once it ends, and
-    /// one whose shell exited by itself when the setting says so; a crashed
-    /// one stays with its output. The pane stays on its session, or moves to
-    /// the nearest live one when that went, or empties when none is left.
-    /// At launch it reattaches to a live shell (after a crash) or starts one.
-    fn sessions_changed(&mut self, list: Vec<term_proto::Info>, cx: &mut Context<Self>) {
-        use term_proto::Status;
-        let Some(view) = self.terminal.clone() else { return };
-        let old_visible = self.visible_sessions();
-        let close_on_exit = self.term_close_on_exit;
-        let gone: Vec<String> = list
-            .iter()
-            .filter(|s| s.status == Status::Exited && (self.term_closing.contains(&s.id) || sessions::remove_when_ended(s, close_on_exit)))
-            .map(|s| s.id.clone())
-            .collect();
-        if let Some(h) = &self.term_host {
-            for id in &gone {
-                let _ = h.kill(id);
-            }
-        }
-        // Hidden now; the host's next list won't have them.
-        self.term_closing.extend(gone);
-        self.term_closing.retain(|id| list.iter().any(|s| &s.id == id));
-        self.term_sessions = list;
-        let visible = self.visible_sessions();
-        let shown = view.read(cx).id.clone();
-        let shown_live = shown.as_ref().is_some_and(|id| visible.iter().any(|s| &s.id == id));
-        if let Some(s) = shown.as_ref().and_then(|id| visible.iter().find(|s| &s.id == id)) {
-            let why = sessions::ended(s);
-            view.update(cx, |v, cx| {
-                if v.ended != why {
-                    v.ended = why;
-                    cx.notify();
-                }
-            });
-        }
-        if !shown_live && self.term_pending.is_none() {
-            match sessions::next_to_show(&old_visible, &visible, shown.as_deref()) {
-                Some(id) => view.update(cx, |v, cx| v.show(id, cx)),
-                None if !self.term_started => self.new_session(cx),
-                None => view.update(cx, |v, cx| v.clear(cx)),
-            }
-        }
-        self.term_started = true;
-        cx.notify();
-    }
-
-    fn show_session(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.terminal.clone() {
-            if view.read(cx).id.as_deref() != Some(id.as_str()) {
-                view.update(cx, |v, cx| v.show(id, cx));
-            }
-            view.read(cx).focus_handle(cx).focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    /// Closes a session: hidden at once, hung up, removed once it ends.
-    fn close_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(h) = self.term_host.clone() else { return };
-        let before = self.visible_sessions();
-        self.term_closing.insert(id.to_string());
-        let _ = h.kill(id);
-        // Move the pane off it now rather than when the host confirms.
-        if self.shown_session(cx).as_deref() == Some(id) {
-            match sessions::next_to_show(&before, &self.visible_sessions(), Some(id)) {
-                Some(next) => self.show_session(next, window, cx),
-                None => {
-                    if let Some(v) = &self.terminal {
-                        v.update(cx, |v, cx| v.clear(cx));
-                    }
-                    self.focus.focus(window, cx);
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    /// ⌘W: closes the session on screen. Only in the terminal, so it can't
-    /// close the window (and quit Relay) by surprise elsewhere.
-    fn close_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route != Route::Terminal {
-            return;
-        }
-        if let Some(id) = self.shown_session(cx) {
-            self.close_session(&id, window, cx);
-        }
-    }
-
-    /// ⌘T: a new session, shown in the terminal.
-    fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route != Route::Terminal {
-            self.go(Route::Terminal, window, cx);
-        }
-        self.new_session(cx);
-    }
-
-    fn step_session(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route != Route::Terminal {
-            return;
-        }
-        if let Some(id) = sessions::step(&self.visible_sessions(), self.shown_session(cx).as_deref(), by) {
-            self.show_session(id, window, cx);
-        }
-    }
-
-    fn new_session(&mut self, cx: &mut Context<Self>) {
-        self.new_session_named(String::new(), cx);
-    }
-
-    /// Settings the terminal follows, from SettingsService.Get or Save.
-    pub(crate) fn apply_terminal_settings(&mut self, v: &serde_json::Value) {
-        if let Some(on) = v.get("terminalCloseOnExit").and_then(serde_json::Value::as_bool) {
-            self.term_close_on_exit = on;
-        }
-    }
-
-    fn new_session_named(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(host) = &self.term_host else { return };
-        let shell_opts = term_proto::Options { name, ..Default::default() };
-        match host.create(shell_opts) {
-            Ok(req) => self.term_pending = Some(req),
-            Err(e) => self.toast(format!("Couldn't start a shell: {e:#}"), true, true, cx),
-        }
     }
 
     /// Loads the snapshot, then follows "plane:snapshot" events.
@@ -519,9 +297,8 @@ impl Relay {
             self.refresh_rows();
         }
         self.inbox_open = false;
-        match (&self.route, &self.terminal) {
-            (Route::Terminal, Some(term)) => term.read(cx).focus_handle(cx).focus(window, cx),
-            _ => self.focus.focus(window, cx),
+        if self.route != Route::Terminal || !self.focus_terminal(window, cx) {
+            self.focus.focus(window, cx);
         }
         if self.route == Route::Settings {
             self.load_settings(window, cx);
@@ -833,35 +610,7 @@ impl Relay {
 
     fn main_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         match &self.route {
-            Route::Terminal => match (&self.terminal, &self.terminal_error) {
-                (Some(term), _) => {
-                    let shown = term.read(cx).id.clone();
-                    div()
-                        .flex()
-                        .size_full()
-                        .child(self.sessions_view(shown.as_deref(), cx))
-                        .child(match shown {
-                            Some(_) => div().flex_1().h_full().min_w_0().child(term.clone()),
-                            None => div()
-                                .flex_1()
-                                .h_full()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(6.))
-                                .bg(rgb(terminal::BG))
-                                .child(div().text_color(rgb(t::TEXT)).child("No sessions"))
-                                .child(div().text_color(rgb(t::TEXT_DIM)).child("Press ⌘T or + for a new one.")),
-                        })
-                        .into_any_element()
-                }
-                (None, e) => div()
-                    .p(px(20.))
-                    .text_color(rgb(t::DANGER))
-                    .child(format!("Terminal failed to start: {}", e.clone().unwrap_or_default()))
-                    .into_any_element(),
-            },
+            Route::Terminal => self.terminal_view(cx),
             Route::Attention => self.item_view("Attention".into(), "Nothing needs you right now.", cx).into_any_element(),
             Route::Project(id) => match self.projects().iter().find(|p| &p.id == id) {
                 Some(p) if p.locked => self
@@ -992,13 +741,9 @@ impl Relay {
 }
 
 impl Render for Relay {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         timing::mark("first frame");
-        if let Some(term) = &self.terminal {
-            // Both sidebars and their 1px borders.
-            let left = if self.rail { RAIL_WIDTH } else { SIDEBAR_WIDTH } + 1. + sessions::SESSIONS_WIDTH + 1.;
-            term.update(cx, |v, _| v.left = left);
-        }
+        self.sync_terminal_focus(window, cx);
         div()
             .track_focus(&self.focus)
             .key_context("Relay")
@@ -1011,10 +756,14 @@ impl Render for Relay {
                 this.open_palette(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| this.set_shortcuts(!this.shortcuts_open, window, cx)))
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session_here(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseSession, window, cx| this.close_shown(window, cx)))
-            .on_action(cx.listener(|this, _: &NextSession, window, cx| this.step_session(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PrevSession, window, cx| this.step_session(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &SplitRight, _, cx| this.split(layout::Dir::Row, cx)))
+            .on_action(cx.listener(|this, _: &SplitDown, _, cx| this.split(layout::Dir::Column, cx)))
+            .on_action(cx.listener(|this, _: &ClosePane, _, cx| this.close_pane(cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.step_tab(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextPane, _, cx| this.step_pane(1, cx)))
+            .on_action(cx.listener(|this, _: &PrevPane, _, cx| this.step_pane(-1, cx)))
             .capture_key_down(cx.listener(Self::quit_key))
             .on_key_down(cx.listener(Self::go_key))
             .relative()
@@ -1081,7 +830,7 @@ fn main() {
         // key equivalent and quit on a single tap.
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([
-            KeyBinding::new("cmd-w", CloseSession, None),
+            KeyBinding::new("cmd-w", ClosePane, None),
             KeyBinding::new("cmd-shift-w", CloseWindow, None),
             KeyBinding::new("cmd-\\", ToggleSidebar, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
@@ -1089,9 +838,13 @@ fn main() {
             KeyBinding::new("cmd-k", OpenPalette, None),
             KeyBinding::new("cmd-?", ShowShortcuts, None),
             KeyBinding::new("cmd-shift-/", ShowShortcuts, None),
-            KeyBinding::new("cmd-t", NewSession, None),
-            KeyBinding::new("cmd-shift-]", NextSession, None),
-            KeyBinding::new("cmd-shift-[", PrevSession, None),
+            KeyBinding::new("cmd-t", NewTab, None),
+            KeyBinding::new("cmd-d", SplitRight, None),
+            KeyBinding::new("cmd-shift-d", SplitDown, None),
+            KeyBinding::new("cmd-shift-]", NextTab, None),
+            KeyBinding::new("cmd-shift-[", PrevTab, None),
+            KeyBinding::new("cmd-]", NextPane, None),
+            KeyBinding::new("cmd-[", PrevPane, None),
         ]);
         ui::input::bind_keys(cx);
         cx.set_menus(vec![

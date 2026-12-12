@@ -37,10 +37,12 @@ pub const GROUPS: &[(&str, Option<&str>, &[(&str, &str)])] = &[
         "Terminal",
         None,
         &[
-            ("⌘ T", "New session"),
-            ("⌘ W", "Close the session"),
-            ("⌘ ⇧ ]", "Next session"),
-            ("⌘ ⇧ [", "Previous session"),
+            ("⌘ T", "New tab"),
+            ("⌘ D", "Split right"),
+            ("⌘ ⇧ D", "Split down"),
+            ("⌘ W", "Close the pane's session"),
+            ("⌘ ] / ⌘ [", "Next / previous pane"),
+            ("⌘ ⇧ ] / ⌘ ⇧ [", "Next / previous tab"),
         ],
     ),
 ];
