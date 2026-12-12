@@ -4095,6 +4095,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-plugin"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "relay-term-host"
 version = "0.0.0"
 dependencies = [

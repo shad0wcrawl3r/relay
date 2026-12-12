@@ -34,7 +34,7 @@ opt-level = 2
 ttf-parser = "0.25.1"
 
 [workspace]
-members = [".", "crates/term-proto", "crates/term-host"]
+members = [".", "crates/term-proto", "crates/term-host", "crates/plugin"]
 # `cargo build` and `cargo run` build the host too; the app starts it from
 # next to its own executable.
 default-members = [".", "crates/term-host"]
