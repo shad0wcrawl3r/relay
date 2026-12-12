@@ -9,6 +9,7 @@ mod core;
 mod html;
 mod palette;
 mod plane;
+mod shortcuts;
 mod sidebar;
 mod terminal;
 mod theme;
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant};
 use terminal::TerminalView;
 use theme as t;
 
-actions!(relay, [Quit, CloseWindow, ToggleSidebar, OpenSettings, SyncNow, OpenPalette]);
+actions!(relay, [Quit, CloseWindow, ToggleSidebar, OpenSettings, SyncNow, OpenPalette, ShowShortcuts]);
 
 pub const SIDEBAR_WIDTH: f32 = 220.0;
 pub const RAIL_WIDTH: f32 = 56.0;
@@ -98,6 +99,8 @@ pub struct Relay {
     inbox_open: bool,
     /// ⌘K, while open.
     palette: Option<palette::Palette>,
+    /// The ⌘? sheet.
+    shortcuts_open: bool,
     /// When G was pressed, for the G A chord.
     g_at: Option<Instant>,
 }
@@ -168,6 +171,7 @@ impl Relay {
             toasts: Default::default(),
             inbox_open: false,
             palette: None,
+            shortcuts_open: false,
             g_at: None,
         };
         relay.go(route, window, cx);
@@ -296,6 +300,20 @@ impl Relay {
         .detach();
     }
 
+    /// Opens or closes the ⌘? sheet. The frame takes focus while it's open
+    /// so Escape reaches it, not the shell.
+    fn set_shortcuts(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcuts_open = open;
+        if open {
+            self.palette = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else {
+            let route = self.route.clone();
+            self.go(route, window, cx);
+        }
+    }
+
     /// Single-key navigation, when nothing is being typed into: the terminal
     /// takes every key it can send, so these only reach here elsewhere.
     fn go_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -307,6 +325,13 @@ impl Relay {
         // Only when the frame itself has focus: not the terminal, an input
         // or the palette.
         if !self.focus.is_focused(window) {
+            return;
+        }
+        if self.shortcuts_open {
+            if ks.key == "escape" {
+                cx.stop_propagation();
+                self.set_shortcuts(false, window, cx);
+            }
             return;
         }
         let now = Instant::now();
@@ -665,7 +690,11 @@ impl Render for Relay {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.go(Route::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &SyncNow, _, cx| this.sync_now(cx)))
-            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                this.shortcuts_open = false;
+                this.open_palette(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| this.set_shortcuts(!this.shortcuts_open, window, cx)))
             .capture_key_down(cx.listener(Self::quit_key))
             .on_key_down(cx.listener(Self::go_key))
             .relative()
@@ -679,6 +708,7 @@ impl Render for Relay {
             .child(div().flex_1().h_full().overflow_hidden().child(self.main_view(cx)))
             .when(self.inbox_open, |d| d.child(self.inbox_view(cx)))
             .children(self.palette_view(cx))
+            .children(self.shortcuts_view(cx))
             .child(self.toasts_view(cx))
             .when(self.quit.hint_visible(Instant::now()), |d| {
                 d.child(
@@ -736,6 +766,8 @@ fn main() {
             KeyBinding::new("cmd-,", OpenSettings, None),
             KeyBinding::new("cmd-r", SyncNow, None),
             KeyBinding::new("cmd-k", OpenPalette, None),
+            KeyBinding::new("cmd-?", ShowShortcuts, None),
+            KeyBinding::new("cmd-shift-/", ShowShortcuts, None),
         ]);
         ui::input::bind_keys(cx);
         cx.set_menus(vec![
@@ -748,6 +780,7 @@ fn main() {
                 name: "View".into(),
                 items: vec![
                     MenuItem::action("Quick Capture and Go To…", OpenPalette),
+                    MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
                     MenuItem::action("Show or Hide the Sidebar", ToggleSidebar),
                     MenuItem::action("Sync with Plane", SyncNow),
                 ],

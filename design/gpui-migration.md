@@ -75,8 +75,17 @@ Plane descriptions use Relay's own renderer (`native/src/html.rs`) in any case.
   family draws nothing); a test checks each one is in the font.
 - **The Plane rate limit** behind the 37 s `Detail` is fixed in Go (PR #82):
   the sync keeps under Plane's limit and leaves room for calls the user waits on.
-- **Still to do in step 2:** the single-line text input, the command palette
-  (⌘K), Settings through the core, the ⌘? sheet, remembering the route.
+- **Text input and ⌘K** (`native/src/ui/input.rs`, `palette.rs`): the input is
+  adapted from GPUI's example (IME, selection, clipboard). ⌘K matches
+  `Capture.tsx`: typed text becomes an item in the capture project
+  (`PlaneService.Create`, Tab for another project), views and commands below.
+  Single-key navigation only fires when the frame itself has focus.
+- **⌘? sheet** (`shortcuts.rs`) lists only keys the native app handles.
+- **Still to do in step 2:** Settings through the core, and remembering the
+  route. Both need somewhere to keep UI prefs: through the core and the vault,
+  since everything Relay writes goes through `internal/vault`.
+- **CI:** `build.yml` skips PRs from `spike/gpui`; run Build by hand. Remove
+  that condition when the branch is ready to merge.
 
 ## 3. UI toolkit: plain GPUI, our own components
 
