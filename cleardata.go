@@ -56,7 +56,8 @@ func keychainAccounts() []string {
 	for _, p := range ai.Providers() {
 		names = append(names, "ai-"+p.ID) // internal/ai
 	}
-	return names
+	// Native plugins' secrets (pluginhost.go), read before data-key goes.
+	return append(names, newPluginHostService(nil).secretNames()...)
 }
 
 // webviewDirs lists the webview's storage folders, which hold only Relay's

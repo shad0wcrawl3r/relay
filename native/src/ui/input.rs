@@ -49,6 +49,8 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Draws `*` for each byte and refuses copy and cut (secrets).
+    masked: bool,
 }
 
 impl TextInput {
@@ -160,14 +162,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -205,7 +207,12 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        let mut i = line.closest_index_for_x(position.x - bounds.left()).min(self.content.len());
+        // A masked line has one `*` per byte: land on a character boundary.
+        while !self.content.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -518,6 +525,9 @@ impl Element for TextElement {
 
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), rgb(t::TEXT_DIM).into())
+        } else if input.masked {
+            // One byte per byte, so offsets into the text still fit the line.
+            (SharedString::from("*".repeat(content.len())), style.color)
         } else {
             (content, style.color)
         };
@@ -718,7 +728,14 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            masked: false,
         }
+    }
+
+    /// A field for a secret: its text is drawn as `*`s and can't be copied.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
     }
 
     pub fn text(&self) -> &str {

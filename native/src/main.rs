@@ -8,6 +8,8 @@
 mod core;
 mod html;
 mod palette;
+mod plugin_host;
+mod plugin_settings;
 mod plugin_view;
 mod plugins;
 mod plane;
@@ -124,6 +126,10 @@ pub struct Relay {
     plugin_state: Option<plugins::State>,
     /// The flow editor's drag.
     flow: plugin_view::Editor,
+    /// Installed plugins that are running.
+    plugin_host: plugin_host::Running,
+    /// Plugins' settings forms.
+    plugin_forms: plugin_settings::Forms,
 }
 
 /// Plane data from relay-core, or the fixture without it.
@@ -213,6 +219,8 @@ impl Relay {
             settings_tab: settings::SETTINGS_TABS[0],
             plugin_state: None,
             flow: Default::default(),
+            plugin_host: Default::default(),
+            plugin_forms: Default::default(),
         };
         relay.go(route, window, cx);
         // The saved view and sidebar, unless RELAY_SPIKE_TAB picked one.
@@ -242,18 +250,28 @@ impl Relay {
             Some(core) => {
                 let get = core.get::<plugins::State>("PrefsService.GetPlugins", vec![]);
                 cx.spawn(async move |this, cx| {
-                    let state = get.await.unwrap_or_default();
+                    let mut state: plugins::State = get.await.unwrap_or_default();
+                    // RELAY_SPIKE_PLUGIN_ON=<id> turns an installed plugin on for this launch (for tests).
+                    if let Ok(id) = std::env::var("RELAY_SPIKE_PLUGIN_ON") {
+                        state.on.insert(id);
+                    }
                     this.update(cx, |this, cx| {
-                        plugins::apply(&state.choices);
+                        plugins::apply(&state);
                         this.plugin_state = Some(state);
+                        this.ensure_plugin_forms(cx);
+                        this.sync_plugins(cx);
                         cx.notify();
                     })
                     .ok();
                 })
                 .detach();
             }
-            None => relay.plugin_state = Some(Default::default()),
+            None => {
+                relay.plugin_state = Some(Default::default());
+                relay.ensure_plugin_forms(cx);
+            }
         }
+        relay.start_plugin_host(cx);
         // RELAY_SPIKE_SETTINGS=Plugins opens that Settings section (for screenshots).
         if let Ok(tab) = std::env::var("RELAY_SPIKE_SETTINGS")
             && let Some(t) = settings::SETTINGS_TABS.iter().find(|t| **t == tab)

@@ -1,14 +1,20 @@
-//! The plugins the app ships with (design/plugins-native.md §6), and what
-//! the user chose: which are off and how they're linked. The choices and
-//! the flow editor's layout are saved through PrefsService.GetPlugins /
+//! The plugins: the ones the app ships with (design/plugins-native.md §6),
+//! those installed in the app dir's `plugins` folder, and what the user
+//! chose: which are on, how they're linked, and their settings. The choices
+//! and the flow editor's layout are saved through PrefsService.GetPlugins /
 //! SetPlugins (vault-encrypted by relay-core).
+//!
+//! An installed plugin starts off: it runs only once the user turns it on
+//! in Settings → Plugins, which lists what it may use.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{OnceLock, RwLock, RwLockReadGuard};
 
-use relay_plugin::manifest::Command;
+use relay_plugin::manifest::{Command, Manifest, Permission, Setting, SettingKind};
 use relay_plugin::registry::{Choices, Registry, Route as PluginRoute};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::Route;
 
@@ -23,14 +29,90 @@ const BUILTIN: [&str; 4] = [
 /// The app's version, which manifests' min_relay is compared with.
 pub const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// What's saved: the choices, and where each node sits in the flow editor.
+/// What's saved: the choices, settings, and where each node sits in the
+/// flow editor.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    /// Built-ins turned off, and links. Installed plugins' ids never stay
+    /// in `off`: they're off unless in `on`.
     #[serde(flatten)]
     pub choices: Choices,
+    /// Installed plugins the user turned on.
+    pub on: BTreeSet<String>,
+    /// Plugin id → setting key → value, for every kind but secrets, which
+    /// are in the keychain.
+    pub settings: BTreeMap<String, BTreeMap<String, Value>>,
     /// Plugin id → the node's top-left corner in the editor.
     pub positions: BTreeMap<String, [f32; 2]>,
+}
+
+impl State {
+    /// The choices the registry resolves with: installed plugins are off
+    /// until turned on.
+    pub fn effective(&self, catalog: &Registry) -> Choices {
+        let mut c = self.choices.clone();
+        for p in catalog.plugins().iter().filter(|p| !p.builtin) {
+            if self.on.contains(&p.manifest.id) {
+                c.off.remove(&p.manifest.id);
+            } else {
+                c.off.insert(p.manifest.id.clone());
+            }
+        }
+        c
+    }
+
+    /// Whether the user has a plugin on (whether or not it can run).
+    pub fn wants(&self, id: &str) -> bool {
+        match catalog().get(id) {
+            Some(p) if !p.builtin => self.on.contains(id),
+            _ => !self.choices.off.contains(id),
+        }
+    }
+
+    /// Turns a plugin on or off.
+    pub fn toggle(&mut self, id: &str) {
+        let builtin = catalog().get(id).is_none_or(|p| p.builtin);
+        let set = if builtin { &mut self.choices.off } else { &mut self.on };
+        if !set.remove(id) {
+            set.insert(id.to_string());
+        }
+    }
+
+    /// A plugin's settings, defaults filled in: what it's sent.
+    pub fn settings_for(&self, m: &Manifest) -> serde_json::Map<String, Value> {
+        let saved = self.settings.get(&m.id);
+        m.contributes
+            .settings
+            .iter()
+            .filter(|s| s.kind != SettingKind::Secret)
+            .map(|s| {
+                let v = saved.and_then(|v| v.get(&s.key)).cloned().filter(|v| valid(s, v));
+                (s.key.clone(), v.or_else(|| s.default.clone()).unwrap_or(Value::Null))
+            })
+            .collect()
+    }
+}
+
+/// Whether a value fits a setting.
+pub fn valid(s: &Setting, v: &Value) -> bool {
+    match s.kind {
+        SettingKind::Bool => v.is_boolean(),
+        SettingKind::String => v.is_string(),
+        SettingKind::Choice => v.as_str().is_some_and(|c| s.choices.iter().any(|x| x == c)),
+        SettingKind::Secret => false,
+    }
+}
+
+/// Whether a plugin may hold Plane data, so its prompts count as Plane
+/// content (relay-core then keeps private projects to a private provider):
+/// it may read locked data, listens to Plane's events, or needs something
+/// the Plane plugin provides.
+pub fn may_see_plane(m: &Manifest) -> bool {
+    let plane = catalog().get("relay.plane").map(|p| p.manifest.provides.clone()).unwrap_or_default();
+    m.permissions.contains(&Permission::LockedData)
+        || m.listens.iter().any(|e| e.starts_with("plane:"))
+        || m.requires.iter().any(|r| plane.contains(&r.capability))
 }
 
 /// The built-ins as loaded, before any choice: manifests never change after,
@@ -48,9 +130,35 @@ fn base() -> &'static Registry {
     })
 }
 
+static CATALOG: OnceLock<Registry> = OnceLock::new();
+
+/// The built-ins plus what's installed, before any choice. Fixed once
+/// `load_installed` has run, so manifests can be borrowed for the app's
+/// lifetime.
+pub fn catalog() -> &'static Registry {
+    CATALOG.get().unwrap_or_else(|| base())
+}
+
+/// Loads the plugins installed in `dir` (one folder each, with its
+/// manifest.json). Runs once, at launch; returns what couldn't load.
+pub fn load_installed(dir: &Path) -> Vec<String> {
+    let mut reg = base().clone();
+    let errors = reg.load_dir(dir, RELAY_VERSION);
+    if CATALOG.set(reg).is_ok() {
+        // Installed plugins are off until `apply` says otherwise.
+        let mut live = live().write().unwrap_or_else(|e| e.into_inner());
+        let mut choices = live.choices().clone();
+        choices.off.extend(catalog().plugins().iter().filter(|p| !p.builtin).map(|p| p.manifest.id.clone()));
+        *live = catalog().clone();
+        live.set_choices(choices);
+        live.resolve();
+    }
+    errors
+}
+
 fn live() -> &'static RwLock<Registry> {
     static LIVE: OnceLock<RwLock<Registry>> = OnceLock::new();
-    LIVE.get_or_init(|| RwLock::new(base().clone()))
+    LIVE.get_or_init(|| RwLock::new(catalog().clone()))
 }
 
 /// The plugins with the user's choices applied.
@@ -58,14 +166,15 @@ pub fn registry() -> RwLockReadGuard<'static, Registry> {
     live().read().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Applies new choices: turned-off plugins and links.
-pub fn apply(choices: &Choices) {
+/// Applies the user's choices: plugins on and off, and links.
+pub fn apply(state: &State) {
     let mut reg = live().write().unwrap_or_else(|e| e.into_inner());
-    reg.set_choices(choices.clone());
+    reg.set_choices(state.effective(catalog()));
     reg.resolve();
 }
 
-/// Commands of the enabled plugins, in load order.
+/// Commands of the enabled built-ins, in load order. Installed plugins'
+/// commands need the plugin running, so they aren't offered yet.
 pub fn commands() -> Vec<&'static Command> {
     base()
         .plugins()
@@ -117,6 +226,46 @@ mod tests {
         assert_eq!(v["off"][0], "relay.buffer");
         assert_eq!(serde_json::from_value::<State>(v).unwrap(), st);
         assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
+    }
+
+    #[test]
+    fn installed_plugins_start_off() {
+        let mut cat = base().clone();
+        cat.add_json(
+            r#"{"id":"acme.notes","name":"Notes","publisher":"Acme","version":"1.0.0","min_relay":"0.0.0","exec":"notes",
+                "contributes":{"settings":[{"key":"mode","title":"Mode","kind":"choice","choices":["a","b"],"default":"a"},
+                {"key":"token","title":"Token","kind":"secret"},{"key":"loud","title":"Loud","kind":"bool"}]}}"#,
+            false,
+            RELAY_VERSION,
+        )
+        .unwrap();
+        let mut st = State::default();
+        assert!(st.effective(&cat).off.contains("acme.notes"));
+        assert!(!st.effective(&cat).off.contains("relay.plane"));
+        st.on.insert("acme.notes".into());
+        assert!(!st.effective(&cat).off.contains("acme.notes"));
+
+        let m = &cat.get("acme.notes").unwrap().manifest;
+        st.settings.insert("acme.notes".into(), BTreeMap::from([("mode".into(), Value::from("zzz")), ("loud".into(), Value::from(true))]));
+        let got = st.settings_for(m);
+        // A value that no longer fits falls back to the default; secrets aren't sent.
+        assert_eq!(got["mode"], "a");
+        assert_eq!(got["loud"], true);
+        assert!(!got.contains_key("token"));
+    }
+
+    #[test]
+    fn plane_reach() {
+        let m = |extra: &str| {
+            Manifest::parse(&format!(
+                r#"{{"id":"acme.x","name":"X","publisher":"Acme","version":"1.0.0","min_relay":"0.0.0","exec":"x"{extra}}}"#
+            ))
+            .unwrap()
+        };
+        assert!(!may_see_plane(&m("")));
+        assert!(may_see_plane(&m(r#","permissions":["locked_data"]"#)));
+        assert!(may_see_plane(&m(r#","listens":["plane:snapshot"]"#)));
+        assert!(may_see_plane(&m(r#","requires":[{"capability":"plane-items"}]"#)));
     }
 
     #[test]

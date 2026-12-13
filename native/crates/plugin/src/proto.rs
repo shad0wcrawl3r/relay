@@ -8,6 +8,16 @@ pub const PROTOCOL: u32 = 1;
 /// The metadata key that carries the per-launch secret on every call.
 pub const SECRET_KEY: &str = "relay-secret";
 
+/// Sent through `Invoke` after the handshake and whenever the user changes
+/// a setting. Args: the settings object (key → value, defaults filled in;
+/// secrets aren't in it, read them with `Ctx::secret_get(key)`).
+pub const SETTINGS_METHOD: &str = "Relay.Settings";
+
+/// Sent through `Invoke` for an event the plugin `listens` to. Args: the
+/// event name, then its data. A plugin may answer with an error; Relay
+/// ignores the reply.
+pub const EVENT_METHOD: &str = "Relay.Event";
+
 /// Checks a plugin's `Hello` reply against what Relay sent.
 pub fn check_reply(sent: &HelloRequest, reply: &HelloReply) -> Result<(), String> {
     if reply.protocol != sent.protocol {

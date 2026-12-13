@@ -170,6 +170,37 @@ OAuth sign-in.
   (`InsecureSkipVerify`). The token is the only gate today; checking the
   webview's origin as well would add a second one. Tracked as a follow-up.
 
+### Native plugins
+
+**Threat:** a plugin, or another local process, reads Relay's data or the
+user's secrets, or sends private projects to a model.
+
+- Only the native app (`native/`) runs plugins. An installed plugin (in the app
+  dir's `plugins` folder) starts off and runs only after the user turns it on
+  in Settings → Plugins, which lists the permissions it asked for.
+- A plugin talks gRPC over Unix sockets, 0600 in a 0700 per-launch folder
+  (`<app dir>/run/<pid>`, or the user's temp dir when that path is too long
+  for a socket). A per-launch secret, passed on stdin, is checked on every
+  call in both directions. Its environment is cleared but for a few variables.
+- Each call is gated on the plugin's declared permissions
+  (`relay-plugin/src/gate.rs`). Stored values and secrets are prefixed
+  `plugin/<id>/`, and relay-core's `PluginHostService` (`pluginhost.go`)
+  refuses any other key, so no plugin reaches Relay's own entries or another
+  plugin's.
+- Values are vault-encrypted in `plugin-data.json`; secrets, including the
+  ones typed into a plugin's settings form, go to the keychain, and their
+  names are recorded so clearing Relay's data removes them. Other settings
+  are saved encrypted with the plugin choices (`plugin-prefs.json`).
+- Prompts go through `ai.Client.Complete`. A plugin that may hold Plane data
+  (it can read locked data, listens to Plane's events, or needs what the
+  Plane plugin provides) has its prompts treated as Plane content: private
+  projects, or prompts that name no project, only reach a private provider.
+- Plugins' log lines go to the in-memory logs under the `plugins` subsystem;
+  their notifications become toasts.
+- **Known gap:** a plugin runs as the user, so an enabled plugin can do what
+  any program the user runs can. The gate limits what Relay hands it, not
+  the operating system. Sandboxing is a follow-up.
+
 ### Data cached from services
 
 **Threat:** stale or forged data used to make changes.

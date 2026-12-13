@@ -255,11 +255,12 @@ impl Relay {
     /// Turns a plugin on or off, and saves it.
     fn toggle_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(state) = self.plugin_state.as_mut() else { return };
-        if !state.choices.off.remove(id) {
-            state.choices.off.insert(id.to_string());
-        }
-        plugins::apply(&state.choices);
+        state.toggle(id);
+        plugins::apply(state);
+        // Turning it off and on again retries one that failed or stopped.
+        self.plugin_host.errors.remove(id);
         self.save_plugin_state(cx);
+        self.sync_plugins(cx);
         cx.notify();
     }
 
@@ -290,7 +291,7 @@ impl Relay {
                 drop(reg);
                 if let Some(state) = self.plugin_state.as_mut() {
                     state.choices.set_link(&port.plugin, &port.name, None);
-                    plugins::apply(&state.choices);
+                    plugins::apply(state);
                     self.save_plugin_state(cx);
                 }
             }
@@ -357,7 +358,7 @@ impl Relay {
                 drop(reg);
                 if let (true, Some(t), Some(state)) = (ok, target, self.plugin_state.as_mut()) {
                     state.choices.set_link(&t.plugin, &t.name, Some(&from.plugin));
-                    plugins::apply(&state.choices);
+                    plugins::apply(state);
                     self.save_plugin_state(cx);
                 }
             }
@@ -377,11 +378,15 @@ impl Relay {
             } else {
                 format!("{} {}", m.publisher, m.version)
             };
-            let user_off = self.plugin_state.as_ref().is_some_and(|s| s.choices.off.contains(&m.id));
-            let status = match &p.disabled {
-                Some(_) if user_off => div().text_color(rgb(t::TEXT_DIM)).child("Off"),
-                Some(reason) => div().text_color(rgb(t::DANGER)).child(format!("Off: {reason}")),
-                None => div().text_color(rgb(t::OK)).child("On"),
+            let user_off = self.plugin_state.as_ref().is_some_and(|s| !s.wants(&m.id));
+            let installed = !p.builtin && m.exec.is_some();
+            let status = match (&p.disabled, self.plugin_host.errors.get(&m.id)) {
+                (Some(_), _) if user_off => div().text_color(rgb(t::TEXT_DIM)).child("Off"),
+                (Some(reason), _) => div().text_color(rgb(t::DANGER)).child(format!("Off: {reason}")),
+                (None, Some(e)) => div().text_color(rgb(t::DANGER)).child(format!("Not running: {e}")),
+                (None, None) if installed && !self.plugin_host.is_running(&m.id) => div().text_color(rgb(t::TEXT_DIM)).child("Starting…"),
+                (None, None) if installed => div().text_color(rgb(t::OK)).child("Running"),
+                (None, None) => div().text_color(rgb(t::OK)).child("On"),
             };
             let mut perms: Vec<&str> = m.permissions.iter().map(|p| p.as_str()).collect();
             perms.sort();
@@ -404,6 +409,9 @@ impl Relay {
                 )
                 .child(switch);
             list = list.child(Self::row(&m.name, what, detail));
+            if let Some(form) = self.plugin_form(m, cx) {
+                list = list.child(form);
+            }
         }
         drop(reg);
         div()
@@ -584,7 +592,7 @@ fn node_card(n: &NodeBox, pan: (f32, f32), targets: &[(String, String)], fed: &d
 }
 
 /// An on/off switch.
-fn toggle(id: SharedString, on: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn toggle(id: SharedString, on: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .w(px(34.))

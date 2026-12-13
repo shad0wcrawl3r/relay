@@ -168,9 +168,18 @@ plugin's.
 2. **After review:**
    - ~~the sidebar from contributions~~ done;
    - ~~Settings → Plugins: the list, on/off, and the flow editor (§5a)~~ done;
-   - settings forms;
-   - the core side of the gate's `Vault.`, `Secrets.`, `Ai.`, `Log.` and
-     `Notify.` methods (relay-core, until ported).
+   - ~~settings forms~~ done: drawn from `settings`; values saved with the
+     plugin state and sent to the plugin as `Relay.Settings`, secrets in the
+     keychain under `plugin/<id>/<key>`;
+   - ~~the core side of the gate's `Vault.`, `Secrets.`, `Ai.`, `Log.` and
+     `Notify.` methods~~ done: relay-core's `PluginHostService`
+     (`pluginhost.go`, native only); notifications are toasts;
+   - installed plugins (the app dir's `plugins` folder) load off, start when
+     turned on, stop when turned off; one that exits stays stopped until
+     toggled. Events they emit reach running listeners as `Relay.Event`.
+   - Still to do: restarting a crashed plugin with `Backoff`, installed
+     plugins' commands in ⌘K, and `Locked.` (no plugin can read locked
+     Plane data yet).
 3. **Port the first-party plugins from relay-core to Rust, one at a time.**
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

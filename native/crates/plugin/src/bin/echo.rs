@@ -27,6 +27,11 @@ fn main() {
                 names.sort();
                 Ok(names.into())
             }
+            // Shows what Relay sent, and checks a secret setting reached the keychain.
+            "Relay.Settings" => {
+                let token = ctx.secret_get("token").ok().flatten().map(|t| format!("{} chars", t.len())).unwrap_or("none".into());
+                ctx.notify("Settings", &format!("{} · token: {token}", arg(0))).map(|_| Value::Null)
+            }
             _ => Err(format!("unknown method {method}")),
         }
     })
