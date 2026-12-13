@@ -1,0 +1,22 @@
+[package]
+name = "relay-buffer"
+version = "0.1.0"
+edition = "2024"
+description = "Relay's Buffer plugin: OAuth sign-in and Buffer's GraphQL API."
+
+[[bin]]
+name = "relay-buffer"
+path = "src/main.rs"
+
+[dependencies]
+relay-plugin = { path = "../plugin" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jiff = { version = "0.2", features = ["serde"] }
+ureq = { version = "3", features = ["json"] }
+sha2 = "0.10"
+url = "2"
+getrandom = "0.3"
+tiny_http = "0.12"
+
+[dev-dependencies]

@@ -195,6 +195,15 @@ user's secrets, or sends private projects to a model.
   (it can read locked data, listens to Plane's events, or needs what the
   Plane plugin provides) has its prompts treated as Plane content: private
   projects, or prompts that name no project, only reach a private provider.
+- A plugin reaches another only through a capability it `requires`, sent to
+  the plugin linked to that input in the flow editor
+  (`design/plugins-native.md` §5b). The provider exposes a fixed list of
+  methods: the Dev.to plugin's `articles` lets Buffer read posts and record
+  promotions, never send, publish or delete. Plugins with `network` may ask
+  Relay to open an https link in the browser.
+- Built-in plugins only may declare grants (`posts_dir`, `secret:<name>`) to
+  share data with the Wails app: the posts folder, and named Relay keychain
+  entries (relay-core allows exactly those names).
 - Plugins' log lines go to the in-memory logs under the `plugins` subsystem;
   their notifications become toasts.
 - **Known gap:** a plugin runs as the user, so an enabled plugin can do what
