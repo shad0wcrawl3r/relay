@@ -300,6 +300,17 @@ impl Relay {
         .detach();
     }
 
+    /// Opens Buffer on a tab, e.g. from the Timeline. A view still loading
+    /// lists that tab once its overview arrives.
+    pub(crate) fn show_buffer_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        match self.buffer.as_mut() {
+            Some(v) if v.overview.is_none() => v.tab = tab,
+            Some(_) => self.buffer_tab(tab, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
     fn buffer_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if let Some(v) = self.buffer.as_mut()
             && v.tab != tab

@@ -7,6 +7,7 @@
 
 mod buffer_view;
 mod promote_view;
+mod timeline_view;
 mod core;
 mod html;
 mod palette;
@@ -136,6 +137,7 @@ pub struct Relay {
     /// Posts, once opened.
     posts: Option<posts_view::PostsView>,
     buffer: Option<buffer_view::BufferView>,
+    timeline: Option<timeline_view::TimelineView>,
 }
 
 /// Plane data from relay-core, or the fixture without it.
@@ -163,6 +165,7 @@ impl Relay {
             Ok("settings") => Route::Settings,
             Ok("posts") => Route::Posts,
             Ok("buffer") => Route::Buffer,
+            Ok("timeline") => Route::Timeline,
             _ => Route::Terminal,
         };
         let empty = |core, core_error, blocks, loading| PlaneView {
@@ -231,6 +234,7 @@ impl Relay {
             plugin_forms: Default::default(),
             posts: None,
             buffer: None,
+            timeline: None,
         };
         relay.go(route, window, cx);
         // The saved view and sidebar, unless RELAY_SPIKE_TAB picked one.
@@ -377,6 +381,9 @@ impl Relay {
         }
         if self.route == Route::Buffer {
             self.load_buffer(window, cx);
+        }
+        if self.route == Route::Timeline {
+            self.load_timeline(cx);
         }
         self.save_prefs(cx);
         cx.notify();
@@ -703,7 +710,7 @@ impl Relay {
             },
             Route::Posts => self.posts_page(cx),
             Route::Buffer => self.buffer_page(cx),
-            Route::Timeline => self.placeholder("Timeline", "step 6").into_any_element(),
+            Route::Timeline => self.timeline_page(cx),
             Route::Settings => self.settings_page(cx),
         }
     }

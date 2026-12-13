@@ -253,6 +253,10 @@ plugin's.
      published articles: one channel, queue, a typed local time or draft,
      and Review shows PreviewPromotion's exact text before it goes. Still to
      come: scheduling at a set time in the Buffer composer, follow-ups and
-     the AI summary in Promote, editing posts, and the Timeline.
+     the AI summary in Promote, and editing posts. The Timeline
+     (`native/src/timeline_view.rs`) shows Buffer posts (Calendar),
+     published Dev.to articles and Plane due dates by day, Daily or Weekly;
+     steps that follow each other quickly load once, and locked projects
+     never show. Plane cycles and the peeking weeks are still to come.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.
