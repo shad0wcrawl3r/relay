@@ -524,7 +524,7 @@ impl Host for HostService {
     async fn secret_set(&self, req: Request<proto::StringPut>) -> Result<Response<proto::Empty>, Status> {
         self.allow("Secrets.Set")?;
         let req = req.into_inner();
-        let key = self.key(&req.key)?;
+        let key = gate::secret_write_key(&self.manifest, &req.key).map_err(Status::permission_denied)?;
         self.core(move |c| c.secret_set(&key, &req.value)).await?;
         Ok(Response::new(proto::Empty {}))
     }

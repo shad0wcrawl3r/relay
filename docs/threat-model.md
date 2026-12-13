@@ -201,9 +201,13 @@ user's secrets, or sends private projects to a model.
   methods: the Dev.to plugin's `articles` lets Buffer read posts and record
   promotions, never send, publish or delete. Plugins with `network` may ask
   Relay to open an https link in the browser.
-- Built-in plugins only may declare grants (`posts_dir`, `secret:<name>`) to
-  share data with the Wails app: the posts folder, and named Relay keychain
-  entries (relay-core allows exactly those names).
+- Built-in plugins only may declare grants (`posts_dir`, `secret:<name>`,
+  `secret-rw:<name>`) to share data with the Wails app: the posts folder,
+  and named Relay keychain entries (relay-core allows exactly those names).
+  Only the Buffer plugin writes one: the Buffer sign-in it refreshes, and
+  the secret of the user's own Buffer app. A debug build of a plugin can be
+  pointed at a fake service for tests; release builds can't, so a token
+  never goes anywhere but the service it's for.
 - Plugins' log lines go to the in-memory logs under the `plugins` subsystem;
   their notifications become toasts.
 - **Known gap:** a plugin runs as the user, so an enabled plugin can do what

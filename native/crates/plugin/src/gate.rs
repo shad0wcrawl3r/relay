@@ -52,8 +52,20 @@ pub fn capability_call(m: &Manifest, capability: &str, method: &str) -> Result<(
 /// with `relay:<name>`, one of Relay's own entries its grants name.
 pub fn secret_key(m: &Manifest, key: &str) -> Result<String, String> {
     match key.strip_prefix("relay:") {
-        Some(name) if m.grants.iter().any(|g| g.strip_prefix("secret:") == Some(name)) => Ok(name.to_string()),
+        Some(name) if m.grants.iter().any(|g| g.strip_prefix("secret:").or_else(|| g.strip_prefix("secret-rw:")) == Some(name)) => {
+            Ok(name.to_string())
+        }
         Some(name) => Err(format!("{} may not read Relay's {name:?}", m.id)),
+        None => namespaced(&m.id, key),
+    }
+}
+
+/// The keychain entry a plugin's `secret_set` writes: its own namespace, or
+/// with `relay:<name>`, one of Relay's own its `secret-rw:<name>` grant names.
+pub fn secret_write_key(m: &Manifest, key: &str) -> Result<String, String> {
+    match key.strip_prefix("relay:") {
+        Some(name) if m.grants.iter().any(|g| g.strip_prefix("secret-rw:") == Some(name)) => Ok(name.to_string()),
+        Some(name) => Err(format!("{} may not change Relay's {name:?}", m.id)),
         None => namespaced(&m.id, key),
     }
 }
@@ -85,6 +97,11 @@ mod tests {
         m.grants = vec!["secret:devto-api-key".into()];
         assert_eq!(secret_key(&m, "relay:devto-api-key").unwrap(), "devto-api-key");
         assert!(secret_key(&m, "relay:plane-oauth").is_err());
+        assert_eq!(secret_write_key(&m, "relay:devto-api-key").unwrap_err(), "test.echo may not change Relay's \"devto-api-key\"");
+        assert_eq!(secret_write_key(&m, "token").unwrap(), "plugin/test.echo/token");
+        m.grants = vec!["secret-rw:buffer-oauth".into()];
+        assert_eq!(secret_key(&m, "relay:buffer-oauth").unwrap(), "buffer-oauth");
+        assert_eq!(secret_write_key(&m, "relay:buffer-oauth").unwrap(), "buffer-oauth");
     }
 
     #[test]

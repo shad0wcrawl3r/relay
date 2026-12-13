@@ -44,7 +44,11 @@ impl Token {
     }
 
     fn app(&self) -> &str {
-        if self.client_id.is_empty() { DEFAULT_CLIENT_ID } else { &self.client_id }
+        if self.client_id.is_empty() {
+            DEFAULT_CLIENT_ID
+        } else {
+            &self.client_id
+        }
     }
 }
 
@@ -59,7 +63,10 @@ pub enum Error {
     /// The token endpoint refused (code, description).
     Refused(String, String),
     /// A GraphQL reply with errors, and whatever data came with them.
-    Query { messages: Vec<String>, data: Value },
+    Query {
+        messages: Vec<String>,
+        data: Value,
+    },
     Other(String),
 }
 
@@ -69,12 +76,19 @@ impl std::fmt::Display for Error {
             Error::NotConnected => write!(f, "buffer: not connected"),
             Error::RateLimited(until) => {
                 let secs = (until.as_second() - Timestamp::now().as_second()).max(1);
-                write!(f, "Buffer's rate limit was reached; try again in {secs} seconds")
+                write!(
+                    f,
+                    "Buffer's rate limit was reached; try again in {secs} seconds"
+                )
             }
             Error::BadKey => write!(f, "Buffer refused the API key"),
-            Error::Refused(code, desc) if desc.is_empty() => write!(f, "Buffer refused the request ({code})"),
+            Error::Refused(code, desc) if desc.is_empty() => {
+                write!(f, "Buffer refused the request ({code})")
+            }
             Error::Refused(code, desc) => write!(f, "Buffer refused the request ({code}: {desc})"),
-            Error::Query { messages, .. } => write!(f, "Buffer: {}", messages.first().map_or("", String::as_str)),
+            Error::Query { messages, .. } => {
+                write!(f, "Buffer: {}", messages.first().map_or("", String::as_str))
+            }
             Error::Other(s) => f.write_str(s),
         }
     }
@@ -90,7 +104,12 @@ impl Error {
     /// Every error is about something missing, and Buffer still sent data.
     pub fn only_not_found(&self) -> bool {
         match self {
-            Error::Query { messages, data } => !data.is_null() && messages.iter().all(|m| m.to_lowercase().contains("not found")),
+            Error::Query { messages, data } => {
+                !data.is_null()
+                    && messages
+                        .iter()
+                        .all(|m| m.to_lowercase().contains("not found"))
+            }
             _ => false,
         }
     }
@@ -158,7 +177,12 @@ pub fn retry_after(header: Option<&str>, now: Timestamp) -> Timestamp {
 
 impl Client {
     pub fn new(store: Box<dyn TokenStore>) -> Client {
-        Client::with_urls(store, "https://auth.buffer.com/auth", "https://auth.buffer.com/token", "https://api.buffer.com")
+        Client::with_urls(
+            store,
+            "https://auth.buffer.com/auth",
+            "https://auth.buffer.com/token",
+            "https://api.buffer.com",
+        )
     }
 
     pub fn with_urls(store: Box<dyn TokenStore>, auth: &str, token: &str, api: &str) -> Client {
@@ -186,13 +210,21 @@ impl Client {
     /// The app new sign-ins use: the user's own, or Relay's.
     pub fn app(&self) -> (String, String) {
         let (id, secret) = (self.credentials)();
-        if id.trim().is_empty() { (DEFAULT_CLIENT_ID.into(), String::new()) } else { (id.trim().into(), secret.trim().into()) }
+        if id.trim().is_empty() {
+            (DEFAULT_CLIENT_ID.into(), String::new())
+        } else {
+            (id.trim().into(), secret.trim().into())
+        }
     }
 
     /// The app a token belongs to, with its secret when it's the current one.
     fn app_for(&self, t: &Token) -> (String, String) {
         let (cur, secret) = self.app();
-        if cur == t.app() { (cur, secret) } else { (t.app().to_string(), String::new()) }
+        if cur == t.app() {
+            (cur, secret)
+        } else {
+            (t.app().to_string(), String::new())
+        }
     }
 
     /// When Buffer will take requests again, if it's making Relay wait.
@@ -213,7 +245,9 @@ impl Client {
     /// The app the stored sign-in belongs to, "" when signed out.
     pub fn client_id(&self) -> String {
         let mut t = self.token.lock().unwrap();
-        self.load(&mut t).map(|t| t.app().to_string()).unwrap_or_default()
+        self.load(&mut t)
+            .map(|t| t.app().to_string())
+            .unwrap_or_default()
     }
 
     /// Forgets the sign-in (the user disconnected).
@@ -275,10 +309,20 @@ impl Client {
             }
         }
         let (id, secret) = self.app_for(&t);
-        match self.redeem(&id, &secret, &[("grant_type", "refresh_token"), ("refresh_token", &t.refresh_token)]) {
+        match self.redeem(
+            &id,
+            &secret,
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &t.refresh_token),
+            ],
+        ) {
             Err(Error::Refused(..)) => {
                 if let Some(s) = self.reload().filter(|s| s.refresh_token != t.refresh_token) {
-                    (self.log)("info", "refresh refused, using the token another instance saved");
+                    (self.log)(
+                        "info",
+                        "refresh refused, using the token another instance saved",
+                    );
                     *slot = Some(s.clone());
                     return Ok(s);
                 }
@@ -307,22 +351,39 @@ impl Client {
     }
 
     /// Exchanges a code or refresh token at the token endpoint.
-    pub(crate) fn redeem(&self, client_id: &str, secret: &str, form: &[(&str, &str)]) -> Result<Token, Error> {
+    pub(crate) fn redeem(
+        &self,
+        client_id: &str,
+        secret: &str,
+        form: &[(&str, &str)],
+    ) -> Result<Token, Error> {
         let mut f: Vec<(&str, &str)> = form.to_vec();
         f.push(("client_id", client_id));
         if !secret.is_empty() {
             f.push(("client_secret", secret));
         }
-        let mut resp = self.agent.post(&self.token_url).send_form(f).map_err(|e| Error::Other(format!("could not reach Buffer: {e}")))?;
+        let mut resp = self
+            .agent
+            .post(&self.token_url)
+            .send_form(f)
+            .map_err(|e| Error::Other(format!("could not reach Buffer: {e}")))?;
         let status = resp.status().as_u16();
-        let body = resp.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| Error::Other(e.to_string()))?;
-        let v: Value = serde_json::from_str(&body).map_err(|_| Error::Other(format!("unexpected reply from Buffer (HTTP {status})")))?;
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(1 << 20)
+            .read_to_string()
+            .map_err(|e| Error::Other(e.to_string()))?;
+        let v: Value = serde_json::from_str(&body)
+            .map_err(|_| Error::Other(format!("unexpected reply from Buffer (HTTP {status})")))?;
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         if !s("error").is_empty() {
             return Err(Error::Refused(s("error"), s("error_description")));
         }
         if status != 200 || s("access_token").is_empty() {
-            return Err(Error::Other(format!("unexpected reply from Buffer (HTTP {status})")));
+            return Err(Error::Other(format!(
+                "unexpected reply from Buffer (HTTP {status})"
+            )));
         }
         let expires = v.get("expires_in").and_then(Value::as_i64).unwrap_or(0);
         Ok(Token {
@@ -363,7 +424,13 @@ impl Client {
         })
     }
 
-    fn send(&self, bearer: &str, personal: bool, query: &str, vars: &Value) -> Result<Value, Retry> {
+    fn send(
+        &self,
+        bearer: &str,
+        personal: bool,
+        query: &str,
+        vars: &Value,
+    ) -> Result<Value, Retry> {
         let mut body = json!({ "query": query });
         if !vars.is_null() {
             body["variables"] = vars.clone();
@@ -396,12 +463,23 @@ impl Client {
                 return Err(Retry::Fail(Error::NotConnected));
             }
             429 => {
-                let until = retry_after(resp.headers().get("Retry-After").and_then(|v| v.to_str().ok()), Timestamp::now());
+                let until = retry_after(
+                    resp.headers()
+                        .get("Retry-After")
+                        .and_then(|v| v.to_str().ok()),
+                    Timestamp::now(),
+                );
                 let mut l = self.limited_until.lock().unwrap();
                 if l.is_none_or(|cur| until > cur) {
                     *l = Some(until);
                 }
-                (self.log)("warn", &format!("rate limited for {}s", until.as_second() - Timestamp::now().as_second()));
+                (self.log)(
+                    "warn",
+                    &format!(
+                        "rate limited for {}s",
+                        until.as_second() - Timestamp::now().as_second()
+                    ),
+                );
                 return Err(Retry::Fail(Error::RateLimited(until)));
             }
             _ => {}
@@ -413,12 +491,30 @@ impl Client {
             .limit(8 << 20)
             .read_to_string()
             .map_err(|e| Retry::Fail(Error::Other(e.to_string())))?;
-        let v: Value =
-            serde_json::from_str(&text).map_err(|_| Retry::Fail(Error::Other(format!("unexpected reply from Buffer (HTTP {status})"))))?;
-        if let Some(errs) = v.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) {
-            let messages: Vec<String> = errs.iter().map(|e| e.get("message").and_then(Value::as_str).unwrap_or("").to_string()).collect();
+        let v: Value = serde_json::from_str(&text).map_err(|_| {
+            Retry::Fail(Error::Other(format!(
+                "unexpected reply from Buffer (HTTP {status})"
+            )))
+        })?;
+        if let Some(errs) = v
+            .get("errors")
+            .and_then(Value::as_array)
+            .filter(|e| !e.is_empty())
+        {
+            let messages: Vec<String> = errs
+                .iter()
+                .map(|e| {
+                    e.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .collect();
             (self.log)("warn", &format!("query failed: {}", messages[0]));
-            return Err(Retry::Fail(Error::Query { messages, data: v.get("data").cloned().unwrap_or(Value::Null) }));
+            return Err(Retry::Fail(Error::Query {
+                messages,
+                data: v.get("data").cloned().unwrap_or(Value::Null),
+            }));
         }
         Ok(v.get("data").cloned().unwrap_or(Value::Null))
     }
@@ -436,10 +532,22 @@ mod tests {
     #[test]
     fn retry_after_reads_seconds_and_dates() {
         let now: Timestamp = "2026-12-13T12:00:00Z".parse().unwrap();
-        assert_eq!(retry_after(Some("30"), now), "2026-12-13T12:00:30Z".parse().unwrap());
-        assert_eq!(retry_after(Some("Sun, 13 Dec 2026 12:05:00 GMT"), now), "2026-12-13T12:05:00Z".parse().unwrap());
-        assert_eq!(retry_after(None, now), "2026-12-13T12:01:00Z".parse().unwrap());
-        assert_eq!(retry_after(Some("soon"), now), "2026-12-13T12:01:00Z".parse().unwrap());
+        assert_eq!(
+            retry_after(Some("30"), now),
+            "2026-12-13T12:00:30Z".parse().unwrap()
+        );
+        assert_eq!(
+            retry_after(Some("Sun, 13 Dec 2026 12:05:00 GMT"), now),
+            "2026-12-13T12:05:00Z".parse().unwrap()
+        );
+        assert_eq!(
+            retry_after(None, now),
+            "2026-12-13T12:01:00Z".parse().unwrap()
+        );
+        assert_eq!(
+            retry_after(Some("soon"), now),
+            "2026-12-13T12:01:00Z".parse().unwrap()
+        );
     }
 
     #[test]
@@ -454,9 +562,24 @@ mod tests {
 
     #[test]
     fn not_found_errors() {
-        let e = Error::Query { messages: vec!["Post not found".into()], data: json!({"a": 1}) };
+        let e = Error::Query {
+            messages: vec!["Post not found".into()],
+            data: json!({"a": 1}),
+        };
         assert!(e.only_not_found());
-        assert!(!Error::Query { messages: vec!["Post not found".into()], data: Value::Null }.only_not_found());
-        assert!(!Error::Query { messages: vec!["boom".into()], data: json!({}) }.only_not_found());
+        assert!(
+            !Error::Query {
+                messages: vec!["Post not found".into()],
+                data: Value::Null
+            }
+            .only_not_found()
+        );
+        assert!(
+            !Error::Query {
+                messages: vec!["boom".into()],
+                data: json!({})
+            }
+            .only_not_found()
+        );
     }
 }

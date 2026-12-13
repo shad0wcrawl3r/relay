@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shad0wcrawl3r/relay/internal/buffer"
@@ -16,6 +17,10 @@ import (
 // about ones it hasn't mentioned since launch.
 
 var bufferWatchLog = logs.For("buffer")
+
+// bufferByPlugin is set while the native app's Buffer plugin serves
+// BufferService (PluginHostService.SetServed).
+var bufferByPlugin atomic.Bool
 
 const (
 	failedFirstCheck = 20 * time.Second
@@ -57,7 +62,8 @@ func (s *BufferService) ServiceStartup(ctx context.Context, _ application.Servic
 			case <-time.After(wait):
 			}
 			wait = failedEvery
-			if !s.client.Connected() {
+			// The Buffer plugin runs its own watch when it serves Buffer.
+			if !s.client.Connected() || bufferByPlugin.Load() {
 				continue
 			}
 			found, err := s.CheckFailed(ctx)

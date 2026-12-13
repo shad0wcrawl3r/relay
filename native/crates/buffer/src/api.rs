@@ -10,11 +10,19 @@ use crate::client::{Client, Error};
 const CHANNEL_FIELDS: &str = "id name displayName service avatar descriptor isQueuePaused isDisconnected isLocked timezone externalLink organizationId
 	postingSchedule { day paused times } postingGoal { goal sentCount scheduledCount status }";
 
-const POST_FIELDS: &str = "id text status dueAt sentAt createdAt channelId channelService externalLink allowedActions
+const POST_FIELDS: &str =
+    "id text status dueAt sentAt createdAt channelId channelService externalLink allowedActions
 	error { message supportUrl } tags { name color } assets { thumbnail type } author { name }";
 
 /// Buffer's post states, in the order the tab shows them.
-pub const POST_STATUSES: &[&str] = &["scheduled", "needs_approval", "draft", "sent", "error", "sending"];
+pub const POST_STATUSES: &[&str] = &[
+    "scheduled",
+    "needs_approval",
+    "draft",
+    "sent",
+    "error",
+    "sending",
+];
 
 const PAGE_SIZE: i64 = 25;
 
@@ -23,7 +31,10 @@ fn s(v: &Value, k: &str) -> String {
 }
 
 fn arr(v: &Value, k: &str) -> Vec<Value> {
-    v.get(k).and_then(Value::as_array).cloned().unwrap_or_default()
+    v.get(k)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn other(e: impl Into<String>) -> Error {
@@ -31,7 +42,11 @@ fn other(e: impl Into<String>) -> Error {
 }
 
 fn refusal(message: &str, fallback: &str) -> Error {
-    if message.is_empty() { other(fallback) } else { other(format!("Buffer: {message}")) }
+    if message.is_empty() {
+        other(fallback)
+    } else {
+        other(format!("Buffer: {message}"))
+    }
 }
 
 /// A Buffer time: UTC with milliseconds.
@@ -41,7 +56,12 @@ pub fn buffer_time(t: Timestamp) -> String {
 
 /// A post as Go's buffer.Post marshals it.
 pub fn post(r: &Value) -> Value {
-    let images: Vec<Value> = arr(r, "assets").iter().map(|a| s(a, "thumbnail")).filter(|t| !t.is_empty()).map(Value::from).collect();
+    let images: Vec<Value> = arr(r, "assets")
+        .iter()
+        .map(|a| s(a, "thumbnail"))
+        .filter(|t| !t.is_empty())
+        .map(Value::from)
+        .collect();
     let err = r.get("error").filter(|e| !e.is_null());
     json!({
         "id": s(r, "id"), "text": s(r, "text"), "status": s(r, "status"), "dueAt": s(r, "dueAt"), "sentAt": s(r, "sentAt"),
@@ -74,7 +94,10 @@ fn idea(r: &Value) -> Value {
 
 /// What's next first for the queue, newest first for everything else.
 pub fn post_sort(statuses: &[String]) -> Value {
-    let upcoming = !statuses.is_empty() && statuses.iter().all(|s| matches!(s.as_str(), "scheduled" | "needs_approval" | "sending"));
+    let upcoming = !statuses.is_empty()
+        && statuses
+            .iter()
+            .all(|s| matches!(s.as_str(), "scheduled" | "needs_approval" | "sending"));
     if upcoming {
         json!([{"field": "dueAt", "direction": "asc"}])
     } else if statuses.iter().any(|s| s == "draft") {
@@ -117,18 +140,25 @@ impl Client {
     pub fn account(&self) -> Result<Value, Error> {
         let d = self.query("query { account { name email organizations { id name channelCount limits { channels scheduledPosts ideas tags } } } }", Value::Null)?;
         let a = d.get("account").cloned().unwrap_or(Value::Null);
-        Ok(json!({"name": s(&a, "name"), "email": s(&a, "email"), "organizations": arr(&a, "organizations")}))
+        Ok(
+            json!({"name": s(&a, "name"), "email": s(&a, "email"), "organizations": arr(&a, "organizations")}),
+        )
     }
 
     /// The channels of these organizations (Organization JSON).
     pub fn channels_in(&self, orgs: &[Value]) -> Result<Vec<Value>, Error> {
         let mut out = vec![];
         for org in orgs {
-            let q = format!("query Channels($org: OrganizationId!) {{ channels(input: {{ organizationId: $org }}) {{ {CHANNEL_FIELDS} }} }}");
+            let q = format!(
+                "query Channels($org: OrganizationId!) {{ channels(input: {{ organizationId: $org }}) {{ {CHANNEL_FIELDS} }} }}"
+            );
             let d = self.query(&q, json!({"org": s(org, "id")}))?;
             out.extend(arr(&d, "channels").iter().map(channel));
         }
-        (self.log)("debug", &format!("{} channels in {} organizations", out.len(), orgs.len()));
+        (self.log)(
+            "debug",
+            &format!("{} channels in {} organizations", out.len(), orgs.len()),
+        );
         Ok(out)
     }
 
@@ -139,7 +169,12 @@ impl Client {
     }
 
     /// Sends one post to one channel and returns its ID.
-    pub fn create_post(&self, channel_id: &str, text: &str, timing: &Timing) -> Result<String, Error> {
+    pub fn create_post(
+        &self,
+        channel_id: &str,
+        text: &str,
+        timing: &Timing,
+    ) -> Result<String, Error> {
         if channel_id.is_empty() {
             return Err(other("choose a channel"));
         }
@@ -149,7 +184,11 @@ impl Client {
         // As Go: the input inline, strings quoted as JSON (GraphQL's escapes
         // are a subset of JSON's), enum values bare.
         let quote = |v: &str| Value::from(v).to_string();
-        let mut input = format!("text: {}, channelId: {}, schedulingType: automatic", quote(text), quote(channel_id));
+        let mut input = format!(
+            "text: {}, channelId: {}, schedulingType: automatic",
+            quote(text),
+            quote(channel_id)
+        );
         match timing {
             Timing::Queue => input += ", mode: addToQueue",
             Timing::Draft => input += ", mode: addToQueue, saveToDraft: true",
@@ -157,7 +196,10 @@ impl Client {
                 if *t <= Timestamp::now() {
                     return Err(other("pick a time in the future"));
                 }
-                input += &format!(", mode: customScheduled, dueAt: {}", quote(&buffer_time(*t)));
+                input += &format!(
+                    ", mode: customScheduled, dueAt: {}",
+                    quote(&buffer_time(*t))
+                );
             }
         }
         let d = self.query(
@@ -167,19 +209,38 @@ impl Client {
         let r = &d["createPost"];
         let id = r.get("post").map(|p| s(p, "id")).unwrap_or_default();
         if id.is_empty() {
-            (self.log)("warn", &format!("post refused for channel {channel_id} ({})", timing.name()));
+            (self.log)(
+                "warn",
+                &format!("post refused for channel {channel_id} ({})", timing.name()),
+            );
             return Err(refusal(&s(r, "message"), "Buffer didn't confirm the post"));
         }
-        (self.log)("info", &format!("post {id} created on {channel_id} ({}, {} chars)", timing.name(), text.chars().count()));
+        (self.log)(
+            "info",
+            &format!(
+                "post {id} created on {channel_id} ({}, {} chars)",
+                timing.name(),
+                text.chars().count()
+            ),
+        );
         Ok(id)
     }
 
     /// One page of an organization's posts.
-    pub fn posts(&self, org: &str, statuses: &[String], channels: &[String], after: &str) -> Result<Value, Error> {
+    pub fn posts(
+        &self,
+        org: &str,
+        statuses: &[String],
+        channels: &[String],
+        after: &str,
+    ) -> Result<Value, Error> {
         if org.is_empty() {
             return Err(other("choose a Buffer organization"));
         }
-        if let Some(bad) = statuses.iter().find(|s| !POST_STATUSES.contains(&s.as_str())) {
+        if let Some(bad) = statuses
+            .iter()
+            .find(|s| !POST_STATUSES.contains(&s.as_str()))
+        {
             return Err(other(format!("unknown post status {bad:?}")));
         }
         let mut filter = json!({});
@@ -197,10 +258,15 @@ impl Client {
             "query Posts($input: PostsInput!, $first: Int, $after: String) {{ posts(input: $input, first: $first, after: $after) {{ edges {{ node {{ {POST_FIELDS} }} }} pageInfo {{ hasNextPage endCursor }} }} }}"
         );
         let d = self.query(&q, vars)?;
-        let posts: Vec<Value> = arr(&d["posts"], "edges").iter().map(|e| post(&e["node"])).collect();
+        let posts: Vec<Value> = arr(&d["posts"], "edges")
+            .iter()
+            .map(|e| post(&e["node"]))
+            .collect();
         let info = &d["posts"]["pageInfo"];
         (self.log)("debug", &format!("{} posts loaded", posts.len()));
-        Ok(json!({"posts": posts, "cursor": s(info, "endCursor"), "more": info.get("hasNextPage").and_then(Value::as_bool).unwrap_or(false)}))
+        Ok(
+            json!({"posts": posts, "cursor": s(info, "endCursor"), "more": info.get("hasNextPage").and_then(Value::as_bool).unwrap_or(false)}),
+        )
     }
 
     /// One post; None when Buffer no longer has it.
@@ -208,7 +274,8 @@ impl Client {
         if id.is_empty() {
             return Err(other("no post to load"));
         }
-        let q = format!("query Post($input: PostInput!) {{ post(input: $input) {{ {POST_FIELDS} }} }}");
+        let q =
+            format!("query Post($input: PostInput!) {{ post(input: $input) {{ {POST_FIELDS} }} }}");
         match self.query(&q, json!({"input": {"id": id}})) {
             Err(e) if e.to_string().to_lowercase().contains("not found") => Ok(None),
             Err(e) => Err(e),
@@ -225,7 +292,10 @@ impl Client {
             json!({"input": {"id": id}}),
         )?;
         if s(&d["deletePost"], "id").is_empty() {
-            return Err(refusal(&s(&d["deletePost"], "message"), "Buffer didn't confirm the delete"));
+            return Err(refusal(
+                &s(&d["deletePost"], "message"),
+                "Buffer didn't confirm the delete",
+            ));
         }
         (self.log)("info", &format!("post {id} deleted"));
         Ok(())
@@ -255,7 +325,14 @@ impl Client {
         let r = &d["editPost"];
         match r.get("post").filter(|p| !p.is_null()) {
             Some(p) => {
-                (self.log)("info", &format!("post {id} edited ({} chars, rescheduled: {})", text.chars().count(), due.is_some()));
+                (self.log)(
+                    "info",
+                    &format!(
+                        "post {id} edited ({} chars, rescheduled: {})",
+                        text.chars().count(),
+                        due.is_some()
+                    ),
+                );
                 Ok(post(p))
             }
             None => Err(refusal(&s(r, "message"), "Buffer didn't confirm the edit")),
@@ -281,7 +358,10 @@ impl Client {
             "query Ideas({decl}) {{ ideas(input: $input, first: $first, after: $after) {{ edges {{ node {{ id groupId createdAt content {{ title text services }} }} }} pageInfo {{ hasNextPage endCursor }} }}{groups} }}"
         );
         let d = self.query(&q, vars)?;
-        let ideas: Vec<Value> = arr(&d["ideas"], "edges").iter().map(|e| idea(&e["node"])).collect();
+        let ideas: Vec<Value> = arr(&d["ideas"], "edges")
+            .iter()
+            .map(|e| idea(&e["node"]))
+            .collect();
         let info = &d["ideas"]["pageInfo"];
         Ok(json!({
             "ideas": ideas, "groups": arr(&d, "ideaGroups"), "cursor": s(info, "endCursor"),
@@ -295,7 +375,10 @@ impl Client {
         if org.is_empty() {
             return Err(other("choose a Buffer organization"));
         }
-        let (title, text) = (s(n, "title").trim().to_string(), s(n, "text").trim().to_string());
+        let (title, text) = (
+            s(n, "title").trim().to_string(),
+            s(n, "text").trim().to_string(),
+        );
         if title.is_empty() && text.is_empty() {
             return Err(other("the idea is empty"));
         }
@@ -322,6 +405,82 @@ impl Client {
     }
 }
 
+/// Buffer refused metrics to this sign-in: only a personal key gets them.
+pub const ERR_NO_INSIGHTS: &str = "Buffer doesn't share post metrics with this sign-in";
+
+/// Whether an error means the sign-in may not read metrics.
+pub fn refused_insights(e: &Error) -> bool {
+    if matches!(e, Error::RateLimited(_) | Error::NotConnected) {
+        return false;
+    }
+    let m = e.to_string().to_lowercase();
+    [
+        "scope",
+        "insight",
+        "permission",
+        "forbidden",
+        "not authorized",
+        "unauthorized",
+        "access",
+        "http 403",
+    ]
+    .iter()
+    .any(|w| m.contains(w))
+}
+
+impl Client {
+    /// Metrics of up to 50 posts in one query, by Buffer ID (PostMetrics
+    /// JSON). `key` is the personal API key, or empty for the sign-in.
+    pub fn post_metrics(
+        &self,
+        key: &str,
+        ids: &[String],
+    ) -> Result<serde_json::Map<String, Value>, Error> {
+        let ids = &ids[..ids.len().min(50)];
+        let mut out = serde_json::Map::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let decl: Vec<String> = (0..ids.len())
+            .map(|i| format!("$in{i}: PostInput!"))
+            .collect();
+        let body: String = (0..ids.len()).map(|i| format!(" p{i}: post(input: $in{i}) {{ id metrics {{ type name value unit }} metricsUpdatedAt }}")).collect();
+        let q = format!("query Metrics({}) {{{body} }}", decl.join(", "));
+        let vars: serde_json::Map<String, Value> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (format!("in{i}"), json!({"id": id})))
+            .collect();
+        let r = if key.is_empty() {
+            self.query(&q, Value::Object(vars))
+        } else {
+            self.query_with_key(key, &q, Value::Object(vars))
+        };
+        let data = match r {
+            Ok(d) => d,
+            Err(e) if e.only_not_found() => match e {
+                Error::Query { data, .. } => data,
+                _ => unreachable!(),
+            },
+            Err(e) if key.is_empty() && refused_insights(&e) => {
+                return Err(Error::Other(ERR_NO_INSIGHTS.into()));
+            }
+            Err(e) => return Err(e),
+        };
+        for (i, id) in ids.iter().enumerate() {
+            let row = data.get(format!("p{i}")).filter(|r| !r.is_null());
+            out.insert(
+                id.clone(),
+                match row {
+                    None => json!({"metrics": null, "updatedAt": null, "found": false}),
+                    Some(r) => json!({"metrics": r.get("metrics").cloned().unwrap_or(Value::Null), "updatedAt": r.get("metricsUpdatedAt").cloned().unwrap_or(Value::Null), "found": true}),
+                },
+            );
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,9 +501,18 @@ mod tests {
     #[test]
     fn sorts_and_times() {
         assert_eq!(post_sort(&["scheduled".into()])[0]["direction"], "asc");
-        assert_eq!(post_sort(&["draft".into(), "sent".into()])[0]["field"], "createdAt");
+        assert_eq!(
+            post_sort(&["draft".into(), "sent".into()])[0]["field"],
+            "createdAt"
+        );
         assert_eq!(post_sort(&[]).as_array().unwrap().len(), 2);
-        assert_eq!(buffer_time("2026-12-13T10:00:00.5Z".parse().unwrap()), "2026-12-13T10:00:00.500Z");
-        assert_eq!(Timing::parse("schedule", None).unwrap_err(), "pick a time in the future");
+        assert_eq!(
+            buffer_time("2026-12-13T10:00:00.5Z".parse().unwrap()),
+            "2026-12-13T10:00:00.500Z"
+        );
+        assert_eq!(
+            Timing::parse("schedule", None).unwrap_err(),
+            "pick a time in the future"
+        );
     }
 }

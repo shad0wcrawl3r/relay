@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/shad0wcrawl3r/relay/internal/ai"
+	"github.com/shad0wcrawl3r/relay/internal/buffer"
 	"github.com/shad0wcrawl3r/relay/internal/config"
 	"github.com/shad0wcrawl3r/relay/internal/keychain"
 	"github.com/shad0wcrawl3r/relay/internal/logs"
@@ -167,7 +168,13 @@ type PluginSecret struct {
 // grantedSecrets are Relay's own keychain entries a built-in plugin may
 // read (its manifest's secret:<name> grant, which the app checks and
 // allows only for built-ins). Read only: Settings still sets them.
-var grantedSecrets = []string{"devto-api-key"}
+var grantedSecrets = []string{"devto-api-key", "buffer-client-secret", "buffer-insights-key", buffer.KeychainAccount, buffer.DevKeychainAccount}
+
+// writableSecrets are the granted entries a built-in plugin may also write
+// (its secret-rw:<name> grant): the Buffer sign-in, which the Buffer plugin
+// refreshes and replaces, and the secret of the user's own Buffer app. They aren't recorded as plugin secrets: clearing
+// Relay's data already removes them.
+var writableSecrets = []string{buffer.KeychainAccount, buffer.DevKeychainAccount, "buffer-client-secret"}
 
 // SecretGet reads a plugin's secret from the keychain, or a granted one of Relay's.
 func (s *PluginHostService) SecretGet(key string) (PluginSecret, error) {
@@ -186,11 +193,20 @@ func (s *PluginHostService) SecretGet(key string) (PluginSecret, error) {
 
 // SecretSet stores a plugin's secret in the keychain; an empty value deletes it.
 func (s *PluginHostService) SecretSet(key, value string) error {
-	if err := checkPluginKey(key); err != nil {
-		return err
-	}
 	if len(value) > 16<<10 {
 		return errors.New("secret is larger than 16 KiB")
+	}
+	if slices.Contains(writableSecrets, key) {
+		if value == "" {
+			if err := keychain.Delete(config.KeyringService, key); err != nil && !errors.Is(err, keychain.ErrNotFound) {
+				return err
+			}
+			return nil
+		}
+		return keychain.Set(config.KeyringService, key, value)
+	}
+	if err := checkPluginKey(key); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -179,7 +179,7 @@ impl Manifest {
             if !builtin {
                 return Err("only built-in plugins can have grants".to_string());
             }
-            let secret = g.strip_prefix("secret:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+            let secret = g.strip_prefix("secret:").or_else(|| g.strip_prefix("secret-rw:")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
             if g != "posts_dir" && !secret {
                 return Err(format!("bad grant {g:?}"));
             }

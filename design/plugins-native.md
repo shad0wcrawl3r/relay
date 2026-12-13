@@ -233,5 +233,19 @@ plugin's.
      and the `[privacy] LOCKED` list that only relay-core has. It stays in
      Go and ports with Plane. Its drafts are ordinary files in the shared
      posts folder, which the Dev.to plugin lists like any other post.
+   - **Buffer is second:** `relay-buffer` (`native/crates/buffer`), switched
+     to `exec` on 2026-12-13. BufferService keeps Go's method names and
+     JSON. Articles come through the `articles` capability, so a promotion's
+     link is read from the Dev.to plugin and never from the UI. The sign-in
+     is Relay's keychain entry (`buffer-oauth`, `-dev` in debug builds),
+     shared with relay-core and the Wails app through a `secret-rw:<name>`
+     grant (read and write; relay-core allows writing only those entries
+     and `buffer-client-secret`). Refreshing rereads the entry first, so a
+     token another app rotated is used rather than spent again. The cache
+     is in the plugin's own store, the custom app's client ID too (the
+     Wails app keeps its own in `config.toml`; its secret is shared).
+     relay-core's failed-post watch pauses while the plugin serves Buffer.
+     Planning in Buffer stays in Go with Plane. The native Buffer view is
+     still to come.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

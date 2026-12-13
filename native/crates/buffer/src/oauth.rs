@@ -18,14 +18,17 @@ const CANCELLED: u8 = 1;
 const APP_CHANGED: u8 = 2;
 
 pub const ERR_CANCELLED: &str = "Buffer sign-in cancelled";
-pub const ERR_APP_CHANGED: &str = "the Buffer app changed while you were signing in. Connect again to sign in with the new one";
+pub const ERR_APP_CHANGED: &str =
+    "the Buffer app changed while you were signing in. Connect again to sign in with the new one";
 
 /// Base64url without padding.
 pub fn b64url(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..=c.len() {
             out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
         }
@@ -45,7 +48,11 @@ pub fn challenge_for(verifier: &str) -> String {
 
 /// Equal without leaking where they differ.
 fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 fn page(title: &str, body: &str) -> String {
@@ -55,7 +62,10 @@ fn page(title: &str, body: &str) -> String {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 impl Client {
@@ -79,8 +89,13 @@ impl Client {
         let Ok(_guard) = self.sign_in.try_lock() else {
             return Err("a Buffer sign-in is already waiting in your browser".into());
         };
-        let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| format!("could not listen for the Buffer redirect: {e}"))?;
-        let port = server.server_addr().to_ip().map(|a| a.port()).ok_or("could not listen for the Buffer redirect")?;
+        let server = tiny_http::Server::http("127.0.0.1:0")
+            .map_err(|e| format!("could not listen for the Buffer redirect: {e}"))?;
+        let port = server
+            .server_addr()
+            .to_ip()
+            .map(|a| a.port())
+            .ok_or("could not listen for the Buffer redirect")?;
         let state = format!("{port}.{}", random());
         let verifier = random();
         (self.log)("info", &format!("sign-in started on port {port}"));
@@ -110,17 +125,34 @@ impl Client {
                 if Instant::now() > deadline {
                     return Err("timed out waiting for Buffer sign-in".to_string());
                 }
-                let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(200)) else { continue };
+                let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(200)) else {
+                    continue;
+                };
                 let (path, query) = req.url().split_once('?').unwrap_or((req.url(), ""));
-                let params: std::collections::HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
-                let html = tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap();
+                let params: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .into_owned()
+                        .collect();
+                let html =
+                    tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8")
+                        .unwrap();
                 let get = |k: &str| params.get(k).cloned().unwrap_or_default();
                 // Anything on this machine can reach the port: ignore a wrong
                 // state and keep waiting for the real redirect.
-                if path != "/oauth/callback" || *req.method() != tiny_http::Method::Get || !same(&get("state"), &state) {
+                if path != "/oauth/callback"
+                    || *req.method() != tiny_http::Method::Get
+                    || !same(&get("state"), &state)
+                {
                     (self.log)("warn", "ignored a redirect with the wrong state");
-                    let body = page("Relay couldn't connect to Buffer", "This sign-in link has expired. Start again from Relay.");
-                    let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(400).with_header(html));
+                    let body = page(
+                        "Relay couldn't connect to Buffer",
+                        "This sign-in link has expired. Start again from Relay.",
+                    );
+                    let _ = req.respond(
+                        tiny_http::Response::from_string(body)
+                            .with_status_code(400)
+                            .with_header(html),
+                    );
                     continue;
                 }
                 let outcome = if !get("error").is_empty() {
@@ -131,8 +163,17 @@ impl Client {
                     Ok(get("code"))
                 };
                 let body = match &outcome {
-                    Ok(_) => page("Relay is connected to Buffer", "You can close this tab and return to Relay."),
-                    Err(e) => page("Relay couldn't connect to Buffer", &format!("{}<br>You can close this tab and try again from Relay.", escape(e))),
+                    Ok(_) => page(
+                        "Relay is connected to Buffer",
+                        "You can close this tab and return to Relay.",
+                    ),
+                    Err(e) => page(
+                        "Relay couldn't connect to Buffer",
+                        &format!(
+                            "{}<br>You can close this tab and try again from Relay.",
+                            escape(e)
+                        ),
+                    ),
                 };
                 let _ = req.respond(tiny_http::Response::from_string(body).with_header(html));
                 break outcome?;
@@ -141,14 +182,30 @@ impl Client {
                 .redeem(
                     &client_id,
                     &secret,
-                    &[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT_URI), ("code_verifier", &verifier)],
+                    &[
+                        ("grant_type", "authorization_code"),
+                        ("code", &code),
+                        ("redirect_uri", REDIRECT_URI),
+                        ("code_verifier", &verifier),
+                    ],
                 )
                 .map_err(|e| {
                     (self.log)("warn", &format!("token exchange failed: {e}"));
                     e.to_string()
                 })?;
-            self.store_token(tok).map_err(|e| format!("could not save the Buffer token to the keychain: {e}"))?;
-            (self.log)("info", &format!("signed in with {} app", if client_id == crate::client::DEFAULT_CLIENT_ID { "Relay's" } else { "a custom" }));
+            self.store_token(tok)
+                .map_err(|e| format!("could not save the Buffer token to the keychain: {e}"))?;
+            (self.log)(
+                "info",
+                &format!(
+                    "signed in with {} app",
+                    if client_id == crate::client::DEFAULT_CLIENT_ID {
+                        "Relay's"
+                    } else {
+                        "a custom"
+                    }
+                ),
+            );
             Ok(())
         })();
         *self.stop_sign_in.lock().unwrap() = None;
@@ -163,7 +220,10 @@ mod tests {
     #[test]
     fn pkce_challenge_matches_the_rfc() {
         // RFC 7636 appendix B.
-        assert_eq!(challenge_for("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(
+            challenge_for("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
         assert_eq!(b64url(b"f"), "Zg");
         assert_eq!(b64url(b"fo"), "Zm8");
         assert_eq!(b64url(b"foo"), "Zm9v");

@@ -4,7 +4,8 @@
   "publisher": "Relay",
   "version": "0.1.0",
   "min_relay": "0.0.0",
-  "legacy_core": true,
+  "exec": "relay-buffer",
+  "legacy_core": false,
   "services": [
     "BufferService"
   ],
@@ -23,7 +24,8 @@
   ],
   "emits": [
     "buffer:signin",
-    "buffer:failed"
+    "buffer:failed",
+    "buffer:changed"
   ],
   "contributes": {
     "views": [
@@ -68,5 +70,11 @@
         "view": "timeline"
       }
     ]
-  }
+  },
+  "grants": [
+    "secret-rw:buffer-oauth",
+    "secret-rw:buffer-oauth-dev",
+    "secret-rw:buffer-client-secret",
+    "secret:buffer-insights-key"
+  ]
 }

@@ -88,6 +88,7 @@ func (s *PluginHostService) SetServed(services []string) {
 	s.calls.mu.Lock()
 	s.calls.served = slices.Clone(services)
 	s.calls.mu.Unlock()
+	bufferByPlugin.Store(slices.Contains(services, "BufferService"))
 	if s.posts == nil {
 		return
 	}
