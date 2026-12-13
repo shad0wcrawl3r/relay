@@ -259,6 +259,7 @@ impl Relay {
         plugins::apply(state);
         // Turning it off and on again retries one that failed or stopped.
         self.plugin_host.errors.remove(id);
+        self.toasts.answered(&crate::toast::Action::RestartPlugin(id.to_string()));
         self.save_plugin_state(cx);
         self.sync_plugins(cx);
         cx.notify();
@@ -383,7 +384,26 @@ impl Relay {
             let status = match (&p.disabled, self.plugin_host.errors.get(&m.id)) {
                 (Some(_), _) if user_off => div().text_color(rgb(t::TEXT_DIM)).child("Off"),
                 (Some(reason), _) => div().text_color(rgb(t::DANGER)).child(format!("Off: {reason}")),
-                (None, Some(e)) => div().text_color(rgb(t::DANGER)).child(format!("Not running: {e}")),
+                (None, Some(e)) => {
+                    let id = m.id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().text_color(rgb(t::DANGER)).child(format!("Not running: {e}")))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("plugin-restart-{}", m.id)))
+                                .px(px(8.))
+                                .rounded(px(t::R_BUTTON))
+                                .cursor_pointer()
+                                .text_color(rgb(t::TEXT_STRONG))
+                                .bg(rgb(t::NAV_ACTIVE))
+                                .hover(|d| d.bg(rgb(t::NAV_HOVER)))
+                                .child("Restart")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.restart_plugin(&id, cx))),
+                        )
+                }
                 (None, None) if installed && !self.plugin_host.is_running(&m.id) => div().text_color(rgb(t::TEXT_DIM)).child("Starting…"),
                 (None, None) if installed => div().text_color(rgb(t::OK)).child("Running"),
                 (None, None) => div().text_color(rgb(t::OK)).child("On"),

@@ -9,12 +9,28 @@ pub const INFO_FOR: Duration = Duration::from_secs(4);
 pub const ERROR_FOR: Duration = Duration::from_secs(8);
 const INBOX_MAX: usize = 50;
 
+/// A button on a toast.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Starts a plugin that stopped on its own.
+    RestartPlugin(String),
+}
+
+impl Action {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Action::RestartPlugin(_) => "Restart",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Toast {
     pub id: u64,
     pub text: String,
     pub error: bool,
     pub until: Instant,
+    pub action: Option<Action>,
 }
 
 #[derive(Default)]
@@ -31,7 +47,7 @@ impl Toasts {
     pub fn push(&mut self, text: impl Into<String>, error: bool, keep: bool, now: Instant) -> Duration {
         self.next += 1;
         let life = if error { ERROR_FOR } else { INFO_FOR };
-        let t = Toast { id: self.next, text: text.into(), error, until: now + life };
+        let t = Toast { id: self.next, text: text.into(), error, until: now + life, action: None };
         if error && keep {
             self.inbox.insert(0, t.clone());
             self.inbox.truncate(INBOX_MAX);
@@ -39,6 +55,20 @@ impl Toasts {
         }
         self.shown.push(t);
         life
+    }
+
+    /// Asks the user something: an error with a button, shown until it's
+    /// answered or dismissed. One per action: asking again replaces it.
+    pub fn ask(&mut self, text: impl Into<String>, action: Action, now: Instant) {
+        self.shown.retain(|t| t.action.as_ref() != Some(&action));
+        self.next += 1;
+        let until = now + Duration::from_secs(60 * 60 * 24 * 365);
+        self.shown.push(Toast { id: self.next, text: text.into(), error: true, until, action: Some(action) });
+    }
+
+    /// Drops the question with this action, once it's been answered elsewhere.
+    pub fn answered(&mut self, action: &Action) {
+        self.shown.retain(|t| t.action.as_ref() != Some(action));
     }
 
     /// Drops expired toasts; true when any went.
@@ -75,5 +105,19 @@ mod tests {
         assert!(t.prune(now + ERROR_FOR));
         assert!(t.shown.is_empty());
         assert_eq!(t.inbox.len(), 1, "the inbox outlives the toast");
+    }
+
+    #[test]
+    fn questions_stay_until_answered() {
+        let now = Instant::now();
+        let mut t = Toasts::default();
+        let restart = Action::RestartPlugin("acme.x".into());
+        t.ask("Acme stopped", restart.clone(), now);
+        t.ask("Acme stopped again", restart.clone(), now);
+        assert_eq!(t.shown.len(), 1, "one question per action");
+        assert!(!t.prune(now + ERROR_FOR * 100));
+        assert!(t.inbox.is_empty());
+        t.answered(&restart);
+        assert!(t.shown.is_empty());
     }
 }

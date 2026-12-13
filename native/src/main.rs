@@ -681,6 +681,12 @@ impl Relay {
         }
     }
 
+    fn toast_action(&mut self, action: toast::Action, cx: &mut Context<Self>) {
+        match action {
+            toast::Action::RestartPlugin(id) => self.restart_plugin(&id, cx),
+        }
+    }
+
     fn toasts_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .absolute()
@@ -705,6 +711,23 @@ impl Relay {
                     .border_color(rgb(if toast.error { 0x7f1d1d } else { t::BORDER_STRONG }))
                     .text_color(rgb(if toast.error { 0xfca5a5 } else { t::TEXT }))
                     .child(div().flex_1().min_w_0().child(toast.text.clone()))
+                    .when_some(toast.action.clone(), |d, action| {
+                        d.child(
+                            div()
+                                .id(("toast-action", id as usize))
+                                .px(px(8.))
+                                .rounded(px(t::R_BUTTON))
+                                .cursor_pointer()
+                                .text_color(rgb(t::TEXT_STRONG))
+                                .bg(rgb(t::NAV_ACTIVE))
+                                .hover(|d| d.bg(rgb(t::NAV_HOVER)))
+                                .child(action.label())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toasts.dismiss(id);
+                                    this.toast_action(action.clone(), cx);
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .id(("toast-close", id as usize))

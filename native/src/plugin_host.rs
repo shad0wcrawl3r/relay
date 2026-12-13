@@ -1,8 +1,8 @@
 //! Running installed plugins (design/plugins-native.md §1, §4).
 //!
 //! - A plugin that's on and has an `exec` is started; one turned off is
-//!   stopped. A plugin that exits stays stopped, with the reason, until it's
-//!   turned off and on again.
+//!   stopped. One that exits on its own stays stopped and Relay asks whether
+//!   to restart it (a toast, and a button in Settings → Plugins).
 //! - What a plugin asks of Relay, once the gate in relay-plugin allowed it,
 //!   goes to relay-core's PluginHostService: values in the vault, secrets in
 //!   the keychain, prompts through the AI client's privacy check, logs to
@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 
 use gpui::Context;
 use relay_plugin::process::{self, Plugin, RunDir};
@@ -23,6 +24,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::core::Core;
+use crate::toast::Action;
 use crate::{Relay, plugins};
 
 /// A plugin's notification, shown as a toast.
@@ -258,16 +260,7 @@ impl Relay {
             .filter_map(|p| Some((p.manifest.id.clone(), (p.dir.as_ref()?.join(p.manifest.exec.as_ref()?), p.manifest.clone()))))
             .collect();
         drop(reg);
-        host.plugins.retain(|id, p| {
-            if !wanted.contains_key(id) {
-                return false;
-            }
-            if !p.alive() {
-                host.errors.insert(id.clone(), "it stopped. Turn it off and on to start it again.".into());
-                return false;
-            }
-            true
-        });
+        host.plugins.retain(|id, _| wanted.contains_key(id));
         host.errors.retain(|id, _| wanted.contains_key(id));
         let Some(run) = host.run.clone() else { return };
         let Some(notes) = host.notes.clone() else { return };
@@ -295,6 +288,7 @@ impl Relay {
                             if !plugins::enabled(&id) {
                                 return;
                             }
+                            this.watch_plugin(&id, &plugin, cx);
                             this.plugin_host.plugins.insert(id.clone(), plugin);
                             this.forward_events(id, events, cx);
                         }
@@ -308,6 +302,69 @@ impl Relay {
             })
             .detach();
         }
+    }
+
+    /// Notices a plugin that exits on its own, and asks to restart it. A
+    /// plugin Relay stops is dropped, which ends the watch.
+    fn watch_plugin(&mut self, id: &str, plugin: &Arc<Plugin>, cx: &mut Context<Self>) {
+        let weak = Arc::downgrade(plugin);
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                match weak.upgrade() {
+                    None => return,
+                    Some(p) if p.alive() => continue,
+                    Some(p) => {
+                        this.update(cx, |this, cx| this.plugin_crashed(&id, &p, cx)).ok();
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn plugin_crashed(&mut self, id: &str, plugin: &Arc<Plugin>, cx: &mut Context<Self>) {
+        // Only the instance that's running now: not one already replaced.
+        if !self.plugin_host.plugins.get(id).is_some_and(|p| Arc::ptr_eq(p, plugin)) {
+            return;
+        }
+        self.plugin_host.plugins.remove(id);
+        self.plugin_host.errors.insert(id.to_string(), "it stopped unexpectedly.".into());
+        let name = plugins::catalog().get(id).map(|p| p.manifest.name.clone()).unwrap_or_else(|| id.to_string());
+        self.toasts.ask(format!("The {name} plugin stopped unexpectedly."), Action::RestartPlugin(id.to_string()), Instant::now());
+        cx.notify();
+    }
+
+    /// Starts a plugin again after it stopped or failed to start.
+    pub(crate) fn restart_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.toasts.answered(&Action::RestartPlugin(id.to_string()));
+        self.plugin_host.errors.remove(id);
+        self.sync_plugins(cx);
+        cx.notify();
+    }
+
+    /// Runs a plugin's command (⌘K). A text reply is shown as a toast.
+    pub(crate) fn call_plugin(&mut self, id: &str, method: &str, cx: &mut Context<Self>) {
+        let name = plugins::catalog().get(id).map(|p| p.manifest.name.clone()).unwrap_or_else(|| id.to_string());
+        let Some(p) = self.plugin_host.plugins.get(id) else {
+            let why = self.plugin_host.errors.get(id).cloned().unwrap_or_else(|| "it's still starting.".into());
+            self.toast(format!("The {name} plugin isn't running: {why}"), true, false, cx);
+            return;
+        };
+        let call = p.call(method, vec![]);
+        let call = cx.background_executor().spawn(call);
+        cx.spawn(async move |this, cx| {
+            let r = call.await;
+            this.update(cx, |this, cx| match r {
+                Ok(Value::String(text)) if !text.trim().is_empty() => this.toast(format!("{name}: {text}"), false, false, cx),
+                Ok(_) => {}
+                Err(e) => this.toast(format!("{name}: {e}"), true, false, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Passes a plugin's events to the running plugins that listen to them.

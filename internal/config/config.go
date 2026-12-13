@@ -76,6 +76,11 @@ func Path() string {
 
 // AppDir is Relay's directory in the OS app-storage location.
 func AppDir() string {
+	// RELAY_APP_DIR points a test copy at its own folder. Keychain entries
+	// are still the user's: only files move.
+	if dir := os.Getenv("RELAY_APP_DIR"); dir != "" {
+		return dir
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		dir = "."

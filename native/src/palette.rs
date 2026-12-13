@@ -30,6 +30,8 @@ pub enum Action {
     PickSessionDir,
     NewSession,
     NewTab,
+    /// Calls a method of an installed plugin.
+    PluginCall { plugin: String, method: String },
 }
 
 /// The terminal's session in the palette: its folder, and the focused
@@ -137,6 +139,10 @@ pub fn choices(snap: &plane::Snapshot, text: &str, target: Option<&str>) -> Vec<
         }
     }
     nav.push(("Settings".to_string(), "⌘ ,", Action::Go(Route::Settings)));
+    for (plugin, c) in plugins::installed_commands() {
+        let method = c.call.clone().unwrap_or_default();
+        nav.push((c.title.clone(), keys(c), Action::PluginCall { plugin: plugin.to_string(), method }));
+    }
     if plane_on && let Some(c) = commands().find(|c| c.action.as_deref() == Some("sync")) {
         nav.push((c.title.clone(), keys(c), Action::Sync));
     }
@@ -241,6 +247,10 @@ impl Relay {
             Action::NewTab => {
                 self.close_palette(window, cx);
                 self.new_tab(window, cx);
+            }
+            Action::PluginCall { plugin, method } => {
+                self.close_palette(window, cx);
+                self.call_plugin(&plugin, &method, cx);
             }
             Action::PickSessionDir => {
                 self.close_palette(window, cx);

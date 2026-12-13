@@ -184,6 +184,17 @@ pub fn commands() -> Vec<&'static Command> {
         .collect()
 }
 
+/// Commands of the installed plugins that are on and call a method of
+/// theirs, with the plugin's id, in load order.
+pub fn installed_commands() -> Vec<(&'static str, &'static Command)> {
+    catalog()
+        .plugins()
+        .iter()
+        .filter(|p| !p.builtin && enabled(&p.manifest.id))
+        .flat_map(|p| p.manifest.contributes.commands.iter().filter(|c| c.call.is_some()).map(move |c| (p.manifest.id.as_str(), c)))
+        .collect()
+}
+
 /// Whether a built-in plugin is loaded and on.
 pub fn enabled(id: &str) -> bool {
     registry().get(id).is_some_and(|p| p.disabled.is_none())
