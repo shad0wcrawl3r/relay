@@ -165,7 +165,9 @@ impl Registry {
             }
         }
         let mut nodes: Vec<Node> = nodes.into_values().collect();
-        nodes.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+        // Plugins in load order; everything else by id.
+        let load_order = |n: &Node| self.plugins().iter().position(|p| format!("plugin:{}", p.manifest.id) == n.id).unwrap_or(0);
+        nodes.sort_by(|a, b| (a.kind, load_order(a), &a.id).cmp(&(b.kind, load_order(b), &b.id)));
         Graph { nodes, edges }
     }
 }
@@ -237,5 +239,15 @@ mod tests {
         let v = serde_json::to_value(&g).unwrap();
         assert_eq!(v["nodes"][0]["kind"], "core");
         assert_eq!(v["edges"][0]["from"], "plugin:a.p0");
+    }
+
+    #[test]
+    fn plugins_keep_load_order() {
+        let mut r = Registry::new();
+        for id in ["z.last", "a.first"] {
+            r.add_json(&format!(r#"{{"id":"{id}","name":"N","publisher":"P","version":"0.1.0","min_relay":"0.0.0"}}"#), true, "0.1.0").unwrap();
+        }
+        let ids: Vec<String> = r.graph().nodes.into_iter().filter(|n| n.kind == NodeKind::Plugin).map(|n| n.id).collect();
+        assert_eq!(ids, ["plugin:z.last", "plugin:a.first"]);
     }
 }

@@ -1,11 +1,14 @@
-//! The sidebar, as frontend/src/components/Sidebar.tsx: Attention and
-//! Timeline, the Plane projects, Write, Run, then Settings and the sync line.
+//! The sidebar, as frontend/src/components/Sidebar.tsx: the plugins'
+//! entries by section (Attention and Timeline, the Plane projects, Write,
+//! Run), then Settings and the sync line.
 //! ⌘\ folds it to an icon rail. Also the notification inbox it opens.
 
 use gpui::{AnyElement, ClickEvent, Context, ElementId, SharedString, Window, div, prelude::*, px, rgb};
 
 use crate::theme::{self as t, icon};
-use crate::{RAIL_WIDTH, Relay, Route, SIDEBAR_WIDTH, plane};
+use relay_plugin::manifest::Section;
+
+use crate::{RAIL_WIDTH, Relay, Route, SIDEBAR_WIDTH, plane, plugins};
 
 enum Icon {
     Glyph(&'static str),
@@ -130,30 +133,11 @@ impl Relay {
                 Box::new(|this, _, cx| this.toggle_rail(cx)),
             ));
 
-        let attention = plane_on.then(|| {
-            let n = plane::attention_count(&snap.projects, &plane::today());
-            let badge = (n > 0).then(|| {
-                div()
-                    .rounded_full()
-                    .bg(rgb(t::ATTENTION_BG))
-                    .text_color(rgb(t::ATTENTION_FG))
-                    .px(px(7.))
-                    .text_size(px(11.))
-                    .child(n.to_string())
-                    .into_any_element()
-            });
-            self.nav_item(ElementId::from("attention"), *route == Route::Attention, Icon::Glyph(icon::BELL), "Attention".into(), badge, Self::go_to(Route::Attention), cx)
-        });
-        let top = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(attention)
-            .child(self.nav_item(ElementId::from("timeline"), *route == Route::Timeline, Icon::Glyph(icon::CALENDAR), "Timeline".into(), None, Self::go_to(Route::Timeline), cx));
+        let top = div().flex().flex_col().gap(px(2.)).children(self.plugin_items(Section::Top, cx));
 
         // With the Buffer board beside Plane's, the section is just "Projects".
         let mixed = snap.projects.iter().any(|p| p.source == "buffer") && snap.projects.iter().any(|p| p.source != "buffer");
-        let projects = plane_on.then(|| {
+        let projects = (plane_on && plugins::enabled("relay.plane")).then(|| {
             let rows: Vec<_> = snap
                 .projects
                 .iter()
@@ -190,22 +174,8 @@ impl Relay {
                 })
         });
 
-        let write = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(self.section("Write"))
-            .child(self.nav_item(ElementId::from("posts"), *route == Route::Posts, Icon::Glyph(icon::PEN), "Posts".into(), None, Self::go_to(Route::Posts), cx))
-            .child(self.nav_item(ElementId::from("buffer"), *route == Route::Buffer, Icon::Glyph(icon::LAYERS), "Buffer".into(), None, Self::go_to(Route::Buffer), cx));
-        let run = div().flex().flex_col().gap(px(2.)).children(self.section("Run")).child(self.nav_item(
-            ElementId::from("terminal"),
-            *route == Route::Terminal,
-            Icon::Glyph(icon::TERMINAL),
-            "Terminal".into(),
-            None,
-            Self::go_to(Route::Terminal),
-            cx,
-        ));
+        let write = self.plugin_section(Section::Write, "Write", cx);
+        let run = self.plugin_section(Section::Run, "Run", cx);
 
         let settings = self.nav_item(ElementId::from("settings"), *route == Route::Settings, Icon::Glyph(icon::SETTINGS), "Settings".into(), None, Self::go_to(Route::Settings), cx);
         let sync = plane_on.then(|| self.sync_line(cx));
@@ -229,10 +199,52 @@ impl Relay {
             .child(header)
             .child(top)
             .children(projects)
-            .child(write)
-            .child(run)
+            .children(write)
+            .children(run)
             .child(div().flex_1())
             .child(div().flex().flex_col().gap(px(2.)).child(settings).children(sync))
+    }
+
+    /// The built-in plugins' sidebar entries for one section, in order.
+    fn plugin_items(&self, section: Section, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let plane_on = self.plane.snapshot.boards_on();
+        let mut out = vec![];
+        for e in plugins::registry().sidebar().into_iter().filter(|e| e.section == section) {
+            let Some(r) = plugins::route_for_view(&e.view) else { continue };
+            let badge = if r == Route::Attention {
+                // Attention lists Plane items: nothing to show without boards.
+                if !plane_on {
+                    continue;
+                }
+                self.attention_badge()
+            } else {
+                None
+            };
+            let id = ElementId::from(SharedString::from(format!("nav-{}", e.id)));
+            let item = self.nav_item(id, self.route == r, Icon::Glyph(icon::by_name(&e.icon)), e.title.into(), badge, Self::go_to(r), cx);
+            out.push(item.into_any_element());
+        }
+        out
+    }
+
+    /// A titled section of plugin entries; none when it would be empty.
+    fn plugin_section(&self, section: Section, title: &str, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let items = self.plugin_items(section, cx);
+        (!items.is_empty()).then(|| div().flex().flex_col().gap(px(2.)).children(self.section(title)).children(items))
+    }
+
+    fn attention_badge(&self) -> Option<AnyElement> {
+        let n = plane::attention_count(&self.plane.snapshot.projects, &plane::today());
+        (n > 0).then(|| {
+            div()
+                .rounded_full()
+                .bg(rgb(t::ATTENTION_BG))
+                .text_color(rgb(t::ATTENTION_FG))
+                .px(px(7.))
+                .text_size(px(11.))
+                .child(n.to_string())
+                .into_any_element()
+        })
     }
 
     /// "Synced 3m ago" with its dot, and the sync button (⌘R).

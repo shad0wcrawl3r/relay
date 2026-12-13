@@ -30,6 +30,11 @@ pub fn registry() -> &'static Registry {
     })
 }
 
+/// Whether a built-in plugin is loaded and on.
+pub fn enabled(id: &str) -> bool {
+    registry().get(id).is_some_and(|p| p.disabled.is_none())
+}
+
 /// The app view a manifest's view id opens.
 pub fn route_for_view(view: &str) -> Option<Route> {
     Some(match view {

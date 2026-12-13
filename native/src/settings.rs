@@ -222,7 +222,7 @@ impl Relay {
         .detach();
     }
 
-    fn row(label: &str, hint: impl Into<String>, control: impl IntoElement) -> gpui::Div {
+    pub(crate) fn row(label: &str, hint: impl Into<String>, control: impl IntoElement) -> gpui::Div {
         div()
             .flex()
             .gap(px(24.))
@@ -240,7 +240,7 @@ impl Relay {
             .child(div().flex_1().min_w_0().child(control))
     }
 
-    fn section_title(title: &str) -> gpui::Div {
+    pub(crate) fn section_title(title: &str) -> gpui::Div {
         div().pt(px(18.)).pb(px(4.)).border_b_1().border_color(rgb(t::BORDER)).text_color(rgb(t::TEXT_STRONG)).child(title.to_string())
     }
 
@@ -300,6 +300,8 @@ impl Relay {
             "Off keeps the session and its output until you close it. A shell that crashes is always kept.".to_string(),
             close,
         ));
+
+        body = body.child(self.plugins_section());
 
         body = body.child(Self::section_title("Storage"));
         body = body.child(Self::row("Config file", "Settings live here; secrets are in the keychain.", div().text_color(rgb(t::TEXT_MUTED)).child(get("configPath"))));

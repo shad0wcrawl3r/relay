@@ -8,6 +8,7 @@
 mod core;
 mod html;
 mod palette;
+mod plugin_view;
 mod plugins;
 mod plane;
 mod prefs;
@@ -137,9 +138,10 @@ struct PlaneView {
 impl Relay {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let term = Self::connect_terminal(cx);
-        // RELAY_SPIKE_TAB=item opens on Attention (for screenshots).
+        // RELAY_SPIKE_TAB=item opens on Attention, =settings on Settings (for screenshots).
         let route = match std::env::var("RELAY_SPIKE_TAB").as_deref() {
             Ok("item") => Route::Attention,
+            Ok("settings") => Route::Settings,
             _ => Route::Terminal,
         };
         let empty = |core, core_error, blocks, loading| PlaneView {

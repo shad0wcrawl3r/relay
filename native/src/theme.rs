@@ -85,10 +85,29 @@ pub mod icon {
     pub const PLUS: &str = "\u{f067}";
     pub const SPLIT_RIGHT: &str = "\u{eb56}";
     pub const SPLIT_DOWN: &str = "\u{eb57}";
+    pub const PUZZLE: &str = "\u{f12e}";
 
     #[cfg(test)]
-    pub const ALL: [&str; 15] =
-        [BELL, CALENDAR, PEN, LAYERS, TERMINAL, SETTINGS, SYNC, LOCK, UNLOCK, COLLAPSE, EXPAND, CLOSE, PLUS, SPLIT_RIGHT, SPLIT_DOWN];
+    pub const ALL: [&str; 16] = [
+        BELL, CALENDAR, PEN, LAYERS, TERMINAL, SETTINGS, SYNC, LOCK, UNLOCK, COLLAPSE, EXPAND, CLOSE, PLUS, SPLIT_RIGHT, SPLIT_DOWN,
+        PUZZLE,
+    ];
+
+    /// The glyph for an icon name a plugin manifest uses; a puzzle piece
+    /// for names Relay doesn't know.
+    pub fn by_name(name: &str) -> &'static str {
+        match name {
+            "bell" => BELL,
+            "calendar" => CALENDAR,
+            "pen" => PEN,
+            "layers" => LAYERS,
+            "terminal" => TERMINAL,
+            "settings" => SETTINGS,
+            "sync" => SYNC,
+            "lock" => LOCK,
+            _ => PUZZLE,
+        }
+    }
 }
 
 #[cfg(test)]
