@@ -1112,20 +1112,21 @@ impl Element for EditorElement {
         }
 
         // Keep the cursor in view after it moved.
-        if e.autoscroll && vis.size.height > px(0.) {
-            if let Some(i) = active_line {
-                let l = &lines[i];
-                let top = origin.y + l.y + l.position(cursor_at - l.start).y;
-                let mut off = e.scroll.offset();
-                if top < vis.top() {
-                    off.y += vis.top() - top + px(8.);
-                } else if top + lh > vis.bottom() {
-                    off.y -= top + lh - vis.bottom() + px(8.);
-                }
-                if off != e.scroll.offset() {
-                    e.scroll.set_offset(off);
-                    window.refresh();
-                }
+        if e.autoscroll
+            && vis.size.height > px(0.)
+            && let Some(i) = active_line
+        {
+            let l = &lines[i];
+            let top = origin.y + l.y + l.position(cursor_at - l.start).y;
+            let mut off = e.scroll.offset();
+            if top < vis.top() {
+                off.y += vis.top() - top + px(8.);
+            } else if top + lh > vis.bottom() {
+                off.y -= top + lh - vis.bottom() + px(8.);
+            }
+            if off != e.scroll.offset() {
+                e.scroll.set_offset(off);
+                window.refresh();
             }
         }
         let _ = (sel, cx);
