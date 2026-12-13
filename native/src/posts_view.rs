@@ -48,6 +48,13 @@ pub enum Dialog {
     Delete,
     /// Promote on LinkedIn (promote_view.rs).
     Promote,
+    // post_meta.rs:
+    Series,
+    AiUse,
+    PlaneLinks,
+    Details,
+    Unpublish,
+    DevtoDelete { published: bool },
 }
 
 pub struct OpenPost {
@@ -77,6 +84,16 @@ pub struct PostsView {
     pub promo_due: Entity<TextInput>,
     /// The follow-ups' texts (promote_view::FOLLOW_UP_DAYS).
     pub promo_follow: Vec<Entity<TextEditor>>,
+    pub series_query: Entity<TextInput>,
+    /// PostService.Series: the series the user's posts use.
+    pub series_list: Vec<String>,
+    pub plane_query: Entity<TextInput>,
+    pub description: Entity<TextEditor>,
+    pub canonical: Entity<TextInput>,
+    /// Unpublish and delete also remove pending promotions.
+    pub remove_promos: bool,
+    /// Showing the preview instead of the editor.
+    pub preview: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -238,6 +255,31 @@ impl Relay {
             }),
         ];
         let mut subs = subs;
+        let series_query = cx.new(|cx| TextInput::new("Find or name a series", cx));
+        let plane_query = cx.new(|cx| TextInput::new("Search items by key or title", cx));
+        let description = cx.new(|cx| TextEditor::new("Short summary for previews and SEO", cx));
+        let canonical = cx.new(|cx| TextInput::new("https://… if published elsewhere first", cx));
+        subs.push(cx.subscribe_in(&series_query, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Submit => this.pick_typed_series(window, cx),
+            InputEvent::Cancel => this.close_post_dialog(window, cx),
+            InputEvent::Changed => cx.notify(),
+            _ => {}
+        }));
+        subs.push(cx.subscribe_in(&plane_query, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Cancel | InputEvent::Submit => this.close_post_dialog(window, cx),
+            InputEvent::Changed => cx.notify(),
+            _ => {}
+        }));
+        subs.push(cx.subscribe_in(&description, window, |this, _, ev: &EditorEvent, window, cx| match ev {
+            EditorEvent::Changed => cx.notify(),
+            EditorEvent::Cancel => this.close_post_dialog(window, cx),
+        }));
+        subs.push(cx.subscribe_in(&canonical, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Submit => this.save_details(window, cx),
+            InputEvent::Cancel => this.close_post_dialog(window, cx),
+            InputEvent::Changed => cx.notify(),
+            _ => {}
+        }));
         for e in &promo_follow {
             subs.push(cx.subscribe_in(e, window, |this, _, ev: &EditorEvent, window, cx| match ev {
                 EditorEvent::Changed => cx.notify(),
@@ -257,6 +299,13 @@ impl Relay {
             promo_text,
             promo_due,
             promo_follow,
+            series_query,
+            series_list: vec![],
+            plane_query,
+            description,
+            canonical,
+            remove_promos: true,
+            preview: false,
             _subs: subs,
         });
         let Some(core) = self.plane.core.clone() else { return };
@@ -411,7 +460,7 @@ impl Relay {
         cx.notify();
     }
 
-    fn post_edited(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn post_edited(&mut self, cx: &mut Context<Self>) {
         let Some(o) = self.posts.as_mut().and_then(|v| v.open.as_mut()) else { return };
         o.save = Save::Dirty;
         o.edits += 1;
@@ -722,9 +771,12 @@ impl Relay {
         .detach();
     }
 
-    fn open_post_dialog(&mut self, d: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_post_dialog(&mut self, d: Dialog, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.posts.as_mut() else { return };
         let image = matches!(d, Dialog::Image);
+        if matches!(d, Dialog::Unpublish | Dialog::DevtoDelete { .. }) {
+            v.remove_promos = true;
+        }
         v.dialog = Some(d);
         if image {
             let input = v.image.clone();
@@ -965,6 +1017,14 @@ impl Relay {
                     .text_color(rgb(t::TEXT_MUTED))
                     .child(format!("Posts  /  {}", if title.is_empty() { "Untitled post" } else { &title })),
             )
+            .child(
+                button("toggle-preview", if v.preview { "Edit" } else { "Preview" }, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(v) = this.posts.as_mut() {
+                        v.preview = !v.preview;
+                    }
+                    cx.notify();
+                })),
+            )
             .when(sent && !gone && !url.is_empty(), |d| {
                 let url = url.clone();
                 d.child(button("open-devto", "Open on Dev.to", false).on_click(move |_, _, cx| cx.open_url(&url)))
@@ -975,10 +1035,18 @@ impl Relay {
                 div()
                     .px(px(24.))
                     .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
                     .text_size(px(13.))
                     .bg(rgba(0xf8717112))
                     .text_color(rgb(0xfca5a5))
-                    .child("This article is missing from Dev.to, most likely deleted there. Unlink it in the Relay app to make it local again.")
+                    .child(div().flex_1().child("This article is missing from Dev.to, most likely deleted there."))
+                    .child(button("gone-unlink", "Keep as a local draft", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.unlink_post(cx))))
+                    .child(
+                        button("gone-delete", "Delete Relay's copy", false)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_post_dialog(Dialog::Delete, window, cx))),
+                    )
                     .into_any_element(),
             )
         } else if remote_changed {
@@ -1091,6 +1159,14 @@ impl Relay {
         if !gone {
             if sent {
                 actions = actions
+                    .when(published, |d| {
+                        d.child(button("unpublish-post", "Unpublish…", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_post_dialog(Dialog::Unpublish, window, cx)
+                        })))
+                    })
+                    .child(button("devto-delete", "Delete from Dev.to…", false).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_post_dialog(Dialog::DevtoDelete { published }, window, cx)
+                    })))
                     .child(
                         button("send-post", if busy { "Sending…" } else if published { "Update article" } else { "Update draft" }, false)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_post(false, cx))),
@@ -1154,8 +1230,15 @@ impl Relay {
                     .child(div().text_color(rgb(t::TEXT_DIM)).text_size(px(13.)).child("Tags"))
                     .child(div().flex_1().child(o.tags.clone())),
             )
+            .child(self.meta_row(&o.post, cx))
             .child(toolbar)
             .child(div().flex_1().min_h_0().child(o.body.clone()));
+        let column = if v.preview {
+            let tags = parse_tags(o.tags.read(cx).text());
+            div().w_full().max_w(px(860.)).h_full().pt(px(18.)).child(self.preview_view(&title, &tags, &body_text, cx))
+        } else {
+            column
+        };
 
         div()
             .flex_1()
@@ -1172,8 +1255,12 @@ impl Relay {
 
     fn post_dialog(&self, v: &PostsView, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let d = v.dialog.as_ref()?;
+        if matches!(d, Dialog::Series | Dialog::AiUse | Dialog::PlaneLinks | Dialog::Details | Dialog::Unpublish | Dialog::DevtoDelete { .. }) {
+            return self.meta_dialog(d, cx);
+        }
         let (title, text, actions): (&str, String, gpui::Div) = match d {
             Dialog::Promote => return self.promote_dialog(cx),
+            Dialog::Series | Dialog::AiUse | Dialog::PlaneLinks | Dialog::Details | Dialog::Unpublish | Dialog::DevtoDelete { .. } => return None,
             Dialog::Publish => (
                 "Publish on Dev.to?",
                 "This makes the article public right away, exactly as it stands on Dev.to. Use Update draft first if you have changes in Relay you want included.".into(),

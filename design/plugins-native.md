@@ -226,8 +226,12 @@ plugin's.
      undo, list continuation), autosave, Send, Publish behind a
      confirmation, Dev.to drift review, image placeholders, delete. It
      calls PostService by name, so it works with relay-core or the plugin.
-     Still to come: Preview, series / AI disclosure / Plane links, Unpublish
-     and Unlink (the Relay app has them meanwhile).
+     `native/src/post_meta.rs` adds the rest: series, AI disclosure, Plane
+     links (never from private, locked or Buffer-planning projects),
+     description and canonical URL, a Preview (pulldown-cmark into the
+     blocks `html.rs` draws; images are boxes, nothing is fetched),
+     Unpublish and Delete from Dev.to behind confirmations (with removing
+     pending promotions), and Keep as a local draft once it's gone.
    - **Ship moved to `relay.plane`** (2026-12-13). It reads finished Plane
      items and leaves out lockable projects and modules, using module data
      and the `[privacy] LOCKED` list that only relay-core has. It stays in

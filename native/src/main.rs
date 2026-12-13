@@ -7,6 +7,7 @@
 
 mod buffer_view;
 mod promote_view;
+mod post_meta;
 mod timeline_view;
 mod core;
 mod html;

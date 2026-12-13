@@ -21,6 +21,8 @@ term-proto = { path = "crates/term-proto" }
 relay-plugin = { path = "crates/plugin" }
 jiff = "0.2"
 unicode-segmentation = "1.14.0"
+# The editor's preview: markdown to the HTML subset html.rs draws.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
