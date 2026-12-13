@@ -13,6 +13,7 @@ mod plugin_settings;
 mod plugin_view;
 mod plugins;
 mod plane;
+mod posts_view;
 mod prefs;
 mod settings;
 mod shortcuts;
@@ -130,6 +131,8 @@ pub struct Relay {
     plugin_host: plugin_host::Running,
     /// Plugins' settings forms.
     plugin_forms: plugin_settings::Forms,
+    /// Posts, once opened.
+    posts: Option<posts_view::PostsView>,
 }
 
 /// Plane data from relay-core, or the fixture without it.
@@ -151,10 +154,11 @@ struct PlaneView {
 impl Relay {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let term = Self::connect_terminal(cx);
-        // RELAY_SPIKE_TAB=item opens on Attention, =settings on Settings (for screenshots).
+        // RELAY_SPIKE_TAB=item opens on Attention, =settings on Settings, =posts on Posts (for screenshots).
         let route = match std::env::var("RELAY_SPIKE_TAB").as_deref() {
             Ok("item") => Route::Attention,
             Ok("settings") => Route::Settings,
+            Ok("posts") => Route::Posts,
             _ => Route::Terminal,
         };
         let empty = |core, core_error, blocks, loading| PlaneView {
@@ -221,6 +225,7 @@ impl Relay {
             flow: Default::default(),
             plugin_host: Default::default(),
             plugin_forms: Default::default(),
+            posts: None,
         };
         relay.go(route, window, cx);
         // The saved view and sidebar, unless RELAY_SPIKE_TAB picked one.
@@ -362,6 +367,9 @@ impl Relay {
         if self.route == Route::Settings {
             self.load_settings(window, cx);
         }
+        if self.route == Route::Posts {
+            self.load_posts(window, cx);
+        }
         self.save_prefs(cx);
         cx.notify();
     }
@@ -454,6 +462,13 @@ impl Relay {
         // Only when the frame itself has focus: not the terminal, an input
         // or the palette.
         if !self.focus.is_focused(window) {
+            return;
+        }
+        if self.post_dialog_open() && self.route == Route::Posts {
+            if ks.key == "escape" {
+                cx.stop_propagation();
+                self.close_post_dialog(window, cx);
+            }
             return;
         }
         if self.shortcuts_open {
@@ -678,7 +693,7 @@ impl Relay {
                 Some(p) => self.item_view(p.name.clone(), "No items.", cx).into_any_element(),
                 None => self.placeholder("Project not found", "a later sync").into_any_element(),
             },
-            Route::Posts => self.placeholder("Posts", "step 5, the editor and Dev.to,").into_any_element(),
+            Route::Posts => self.posts_page(cx),
             Route::Buffer => self.placeholder("Buffer", "step 6").into_any_element(),
             Route::Timeline => self.placeholder("Timeline", "step 6").into_any_element(),
             Route::Settings => self.settings_page(cx),
@@ -688,6 +703,7 @@ impl Relay {
     fn toast_action(&mut self, action: toast::Action, cx: &mut Context<Self>) {
         match action {
             toast::Action::RestartPlugin(id) => self.restart_plugin(&id, cx),
+            toast::Action::OpenUrl(url) => cx.open_url(&url),
         }
     }
 
@@ -935,6 +951,7 @@ fn main() {
             KeyBinding::new("cmd-[", PrevPane, None),
         ]);
         ui::input::bind_keys(cx);
+        ui::editor::bind_keys(cx);
         cx.set_menus(vec![
             Menu {
                 name: "Relay".into(),

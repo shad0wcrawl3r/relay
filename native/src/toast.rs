@@ -14,12 +14,15 @@ const INBOX_MAX: usize = 50;
 pub enum Action {
     /// Starts a plugin that stopped on its own.
     RestartPlugin(String),
+    /// Opens a link in the browser (an article on Dev.to).
+    OpenUrl(String),
 }
 
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
             Action::RestartPlugin(_) => "Restart",
+            Action::OpenUrl(_) => "Open in browser",
         }
     }
 }
@@ -64,6 +67,13 @@ impl Toasts {
         self.next += 1;
         let until = now + Duration::from_secs(60 * 60 * 24 * 365);
         self.shown.push(Toast { id: self.next, text: text.into(), error: true, until, action: Some(action) });
+    }
+
+    /// Shows a message with a button, for the usual time.
+    pub fn tell(&mut self, text: impl Into<String>, action: Action, now: Instant) -> Duration {
+        self.next += 1;
+        self.shown.push(Toast { id: self.next, text: text.into(), error: false, until: now + INFO_FOR * 2, action: Some(action) });
+        INFO_FOR * 2
     }
 
     /// Drops the question with this action, once it's been answered elsewhere.

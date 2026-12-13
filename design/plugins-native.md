@@ -201,6 +201,14 @@ plugin's.
      need posts (article links, recording promotions, a post's text). In
      the native app relay-core asks the app, which calls the plugin, and
      the reply comes back; the Wails build keeps Go's PostService.
+   - **The native Posts editor** (`native/src/posts_view.rs`,
+     `native/src/ui/editor.rs`): list with search and filters, title,
+     tags, a multi-line markdown editor (line numbers, highlighting,
+     undo, list continuation), autosave, Send, Publish behind a
+     confirmation, Dev.to drift review, image placeholders, delete. It
+     calls PostService by name, so it works with relay-core or the plugin.
+     Still to come: Preview, series / AI disclosure / Plane links, Unpublish
+     and Unlink (the Relay app has them meanwhile).
    - **Ship moved to `relay.plane`** (2026-12-13). It reads finished Plane
      items and leaves out lockable projects and modules, using module data
      and the `[privacy] LOCKED` list that only relay-core has. It stays in

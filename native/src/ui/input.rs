@@ -51,6 +51,8 @@ pub struct TextInput {
     is_selecting: bool,
     /// Draws `*` for each byte and refuses copy and cut (secrets).
     masked: bool,
+    /// Text size and line height.
+    size: (f32, f32),
 }
 
 impl TextInput {
@@ -683,12 +685,12 @@ impl Render for TextInput {
             .on_action(cx.listener(|_, _: &Tab, _, cx| cx.emit(InputEvent::Tab { back: false })))
             .on_action(cx.listener(|_, _: &ShiftTab, _, cx| cx.emit(InputEvent::Tab { back: true })))
             .w_full()
-            .line_height(px(20.))
-            .text_size(px(14.))
+            .line_height(px(self.size.1))
+            .text_size(px(self.size.0))
             .text_color(rgb(t::TEXT_STRONG))
             .child(
                 div()
-                    .h(px(20.))
+                    .h(px(self.size.1))
                     .w_full()
                     .child(TextElement { input: cx.entity() }),
             )
@@ -729,7 +731,14 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             masked: false,
+            size: (14., 20.),
         }
+    }
+
+    /// A bigger field (a post's title): text size and line height.
+    pub fn sized(mut self, text: f32, line: f32) -> Self {
+        self.size = (text, line);
+        self
     }
 
     /// A field for a secret: its text is drawn as `*`s and can't be copied.
