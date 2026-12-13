@@ -175,11 +175,14 @@ plugin's.
      `Notify.` methods~~ done: relay-core's `PluginHostService`
      (`pluginhost.go`, native only); notifications are toasts;
    - installed plugins (the app dir's `plugins` folder) load off, start when
-     turned on, stop when turned off; one that exits stays stopped until
-     toggled. Events they emit reach running listeners as `Relay.Event`.
-   - Still to do: restarting a crashed plugin with `Backoff`, installed
-     plugins' commands in ⌘K, and `Locked.` (no plugin can read locked
-     Plane data yet).
+     turned on, stop when turned off. Events they emit reach running
+     listeners as `Relay.Event`.
+   - A plugin that exits on its own isn't restarted by itself (decided by
+     Ashwin, 2026-12-13): Relay asks, with a Restart button on a toast and
+     in Settings → Plugins.
+   - Installed plugins' commands that `call` a method are in ⌘K; a text
+     reply shows as a toast.
+   - Still to do: `Locked.` (no plugin can read locked Plane data yet).
 3. **Port the first-party plugins from relay-core to Rust, one at a time.**
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.
