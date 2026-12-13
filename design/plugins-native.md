@@ -252,7 +252,9 @@ plugin's.
      Promote on LinkedIn (`native/src/promote_view.rs`) is there for
      published articles: one channel, queue, a typed local time or draft,
      and Review shows PreviewPromotion's exact text before it goes. Still to
-     come: follow-ups and the AI summary in Promote. Queued, awaiting and
+     come: nothing from the Wails dialog; Promote has the follow-ups (3 and
+     7 days later, each reviewed) and Write with AI (AIService.SummarizePost,
+     only on click). Queued, awaiting and
      draft posts edit in place (text, and the time if it's changed).
      The composer schedules at a typed local time too, and the Buffer
      plugin's `buffer:failed` (IDs, channel, Buffer's error) becomes a kept

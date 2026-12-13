@@ -32,6 +32,33 @@ pub struct Promote {
     pub review: Option<String>,
     pub error: Option<String>,
     pub sending: bool,
+    /// Also schedule the follow-ups (not for drafts: no time to count from).
+    pub follow_ups: bool,
+    /// The follow-ups' reviewed texts, beside `review`.
+    pub follow_review: Vec<String>,
+    /// An AI provider is set up, so "Write with AI" is offered.
+    pub ai_ready: bool,
+    pub summarizing: bool,
+}
+
+/// Follow-ups go out this many days after the first post.
+pub const FOLLOW_UP_DAYS: [i32; 2] = [3, 7];
+
+/// A follow-up's starting text.
+pub fn follow_up_text(title: &str, description: &str, days: i32) -> String {
+    let first = if days < 7 { format!("In case you missed it: {}", title.trim()) } else { format!("A week ago I published {}.", title.trim()) };
+    [first, description.trim().to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// When a follow-up is due: days after a scheduled first post, at its time
+/// of day; otherwise days from today at 9:00.
+pub fn follow_up_at(due: Option<Timestamp>, days: i32, now: &Zoned) -> Timestamp {
+    let tz = now.time_zone().clone();
+    let base = match due {
+        Some(d) => d.to_zoned(tz.clone()),
+        None => now.date().at(9, 0, 0, 0).to_zoned(tz.clone()).unwrap_or_else(|_| now.clone()),
+    };
+    base.checked_add(jiff::Span::new().days(days)).map(|z| z.timestamp()).unwrap_or(base.timestamp())
 }
 
 /// The starting text: title, series, description and tags.
@@ -92,6 +119,12 @@ impl Relay {
             &parse_tags(o.tags.read(cx).text()),
         );
         v.promo_text.update(cx, |e, cx| e.set_text(draft, cx));
+        let title = o.title.read(cx).text().to_string();
+        let description = str_of(&o.post, "description").to_string();
+        for (editor, days) in v.promo_follow.clone().into_iter().zip(FOLLOW_UP_DAYS) {
+            let text = follow_up_text(&title, &description, days);
+            editor.update(cx, |e, cx| e.set_text(text, cx));
+        }
         let now = Zoned::now();
         v.promo_due.update(cx, |i, cx| i.set_text(default_due(&now), cx));
         v.promote = Some(Promote {
@@ -104,6 +137,10 @@ impl Relay {
             review: None,
             error: None,
             sending: false,
+            follow_ups: false,
+            follow_review: vec![],
+            ai_ready: false,
+            summarizing: false,
         });
         v.dialog = Some(Dialog::Promote);
         let editor = v.promo_text.clone();
@@ -112,11 +149,13 @@ impl Relay {
 
         let channels = core.call("BufferService.Channels", vec![]);
         let note = core.call("BufferService.EvalNote", vec![]);
+        let ai = core.call("AIService.Status", vec![]);
         cx.spawn(async move |this, cx| {
-            let (c, n) = (channels.await, note.await);
+            let (c, n, ai) = (channels.await, note.await, ai.await);
             this.update(cx, |this, cx| {
                 let Some(p) = this.posts.as_mut().and_then(|v| v.promote.as_mut()) else { return };
                 p.note = n.ok().and_then(|n| n.as_str().map(str::to_string)).unwrap_or_default();
+                p.ai_ready = ai.is_ok_and(|a| a["ready"] == true);
                 match c {
                     Ok(list) => {
                         let linkedin: Vec<Value> = list
@@ -142,6 +181,50 @@ impl Relay {
         .detach();
     }
 
+    /// Replaces the text with the AI provider's summary of the article. The
+    /// article reaches the provider only because the user asked here.
+    fn promote_summarize(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let Some(p) = self.posts.as_mut().and_then(|v| v.promote.as_mut()) else { return };
+        if p.summarizing || !p.ai_ready {
+            return;
+        }
+        p.summarizing = true;
+        p.error = None;
+        let post_id = p.post_id.clone();
+        let call = core.call("AIService.SummarizePost", vec![json!(post_id)]);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            this.update(cx, |this, cx| {
+                let Some(v) = this.posts.as_mut() else { return };
+                // Closed or reopened for another post meanwhile: drop it.
+                let Some(p) = v.promote.as_mut().filter(|p| p.post_id == post_id) else { return };
+                p.summarizing = false;
+                match res {
+                    Ok(t) => {
+                        let text = t.as_str().unwrap_or_default().to_string();
+                        v.promo_text.update(cx, |e, cx| e.set_text(text, cx));
+                    }
+                    Err(e) => p.error = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The texts to send: the post, then the follow-ups when they're on.
+    fn promote_texts(&self, cx: &Context<Self>) -> Vec<String> {
+        let Some(v) = self.posts.as_ref() else { return vec![] };
+        let mut texts = vec![v.promo_text.read(cx).text().trim().to_string()];
+        if v.promote.as_ref().is_some_and(|p| p.follow_ups && p.timing != "draft") {
+            texts.extend(v.promo_follow.iter().map(|e| e.read(cx).text().trim().to_string()));
+        }
+        texts
+    }
+
     /// The time to send, if the user picked one; an error shows instead.
     fn promote_due(&self, cx: &Context<Self>) -> Result<Option<Timestamp>, String> {
         let Some(v) = self.posts.as_ref() else { return Ok(None) };
@@ -155,25 +238,31 @@ impl Relay {
     fn promote_review(&mut self, cx: &mut Context<Self>) {
         let Some(core) = self.plane.core.clone() else { return };
         let due = self.promote_due(cx);
-        let Some(v) = self.posts.as_mut() else { return };
-        let text = v.promo_text.read(cx).text().trim().to_string();
-        let Some(p) = v.promote.as_mut() else { return };
+        let texts = self.promote_texts(cx);
+        let Some(p) = self.posts.as_mut().and_then(|v| v.promote.as_mut()) else { return };
         if let Err(e) = due {
             p.error = Some(e);
             cx.notify();
             return;
         }
-        if text.is_empty() || p.channel.is_empty() || promotion_length(&text, &p.url, &p.note) > LINKEDIN_LIMIT {
+        if p.channel.is_empty() || texts.iter().any(|t| t.is_empty() || promotion_length(t, &p.url, &p.note) > LINKEDIN_LIMIT) {
             return;
         }
         p.error = None;
-        let call = core.call("BufferService.PreviewPromotion", vec![json!(p.post_id), json!(text)]);
+        let calls: Vec<_> = texts.iter().map(|t| core.call("BufferService.PreviewPromotion", vec![json!(p.post_id), json!(t)])).collect();
         cx.spawn(async move |this, cx| {
-            let res = call.await;
+            let mut out = vec![];
+            for call in calls {
+                out.push(call.await.map(|t| t.as_str().unwrap_or_default().to_string()));
+            }
             this.update(cx, |this, cx| {
                 let Some(p) = this.posts.as_mut().and_then(|v| v.promote.as_mut()) else { return };
-                match res {
-                    Ok(t) => p.review = Some(t.as_str().unwrap_or_default().to_string()),
+                match out.into_iter().collect::<Result<Vec<_>, _>>() {
+                    Ok(mut t) => {
+                        let first = t.remove(0);
+                        p.follow_review = t;
+                        p.review = Some(first);
+                    }
                     Err(e) => p.error = Some(format!("{e:#}")),
                 }
                 cx.notify();
@@ -197,9 +286,9 @@ impl Relay {
                 return;
             }
         };
-        let Some(v) = self.posts.as_mut() else { return };
-        let text = v.promo_text.read(cx).text().trim().to_string();
-        let Some(p) = v.promote.as_mut() else { return };
+        let mut texts = self.promote_texts(cx);
+        let text = texts.remove(0);
+        let Some(p) = self.posts.as_mut().and_then(|v| v.promote.as_mut()) else { return };
         if p.sending {
             return;
         }
@@ -209,9 +298,8 @@ impl Relay {
         let timing = p.timing;
         let post_id = p.post_id.clone();
         let channel = str_of(&ch, "name").to_string();
-        let call = core.call(
-            "BufferService.Promote",
-            vec![json!({
+        let promo = |text: &str, timing: &str, due: Option<Timestamp>| {
+            json!({
                 "postId": post_id,
                 "channelId": str_of(&ch, "id"),
                 "channel": channel,
@@ -219,12 +307,33 @@ impl Relay {
                 "text": text,
                 "timing": timing,
                 "dueAt": due.map_or_else(|| "0001-01-01T00:00:00Z".to_string(), |d| d.to_string()),
-            })],
-        );
+            })
+        };
+        let call = core.call("BufferService.Promote", vec![promo(&text, timing, due)]);
+        let now = Zoned::now();
+        let follow: Vec<(i32, Value)> = texts
+            .iter()
+            .zip(FOLLOW_UP_DAYS)
+            .map(|(t, days)| (days, promo(t, "schedule", Some(follow_up_at(if timing == "schedule" { due } else { None }, days, &now)))))
+            .collect();
         let handle = window.window_handle();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = call.await;
+            let mut res = call.await;
+            // Follow-ups only once the first post is in; one refusing doesn't
+            // stop the other.
+            let (mut scheduled, mut failed) = (0, vec![]);
+            if res.is_ok() {
+                for (days, args) in follow {
+                    match core.call("BufferService.Promote", vec![args]).await {
+                        Ok(u) => {
+                            scheduled += 1;
+                            res = Ok(u);
+                        }
+                        Err(e) => failed.push(format!("{days}-day follow-up: {e:#}")),
+                    }
+                }
+            }
             cx.update_window(handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     let Some(v) = this.posts.as_mut() else { return };
@@ -237,7 +346,15 @@ impl Relay {
                             if matches!(v.dialog, Some(Dialog::Promote)) {
                                 this.close_post_dialog(window, cx);
                             }
-                            this.toast(format!("{}: {channel}", done_text(timing)), false, true, cx);
+                            let plus = match scheduled {
+                                0 => String::new(),
+                                1 => ", plus 1 follow-up".to_string(),
+                                n => format!(", plus {n} follow-ups"),
+                            };
+                            this.toast(format!("{}: {channel}{plus}", done_text(timing)), false, true, cx);
+                            if !failed.is_empty() {
+                                this.toast(format!("A follow-up didn't go to Buffer. {}", failed.join("; ")), true, true, cx);
+                            }
                             this.refresh_post_list(cx);
                         }
                         Err(e) => {
@@ -282,7 +399,19 @@ impl Relay {
                         .bg(rgb(t::BG))
                         .text_size(px(13.))
                         .text_color(rgb(t::TEXT))
-                        .child(review.clone()),
+                        .child(review.clone())
+                        .children(p.follow_review.iter().zip(FOLLOW_UP_DAYS).map(|(t, days)| {
+                            div()
+                                .mt(px(12.))
+                                .pt(px(12.))
+                                .border_t_1()
+                                .border_color(rgb(t::BORDER))
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(format!("Follow-up, {days} days later")))
+                                .child(t.clone())
+                        })),
                 )
                 .children(error)
                 .child(
@@ -307,7 +436,18 @@ impl Relay {
         let text = v.promo_text.read(cx).text().to_string();
         let length = promotion_length(&text, &p.url, &p.note);
         let too_long = length > LINKEDIN_LIMIT;
-        let ready = p.channels.as_ref().is_some_and(|c| !c.is_empty()) && !p.channel.is_empty() && !text.trim().is_empty() && !too_long;
+        let with_follow = p.follow_ups && p.timing != "draft";
+        let follow_ok = !with_follow
+            || v.promo_follow.iter().all(|e| {
+                let t = e.read(cx).text();
+                !t.trim().is_empty() && promotion_length(t, &p.url, &p.note) <= LINKEDIN_LIMIT
+            });
+        let ready = p.channels.as_ref().is_some_and(|c| !c.is_empty())
+            && !p.channel.is_empty()
+            && !text.trim().is_empty()
+            && !too_long
+            && follow_ok
+            && !p.summarizing;
 
         let channels = match &p.channels {
             None => div().text_size(px(13.)).text_color(rgb(t::TEXT_DIM)).child("Loading channels…"),
@@ -353,9 +493,22 @@ impl Relay {
             .child(div().h(px(200.)).rounded(px(t::R_BUTTON)).border_1().border_color(rgb(t::BORDER)).bg(rgb(t::BG)).child(v.promo_text.clone()))
             .child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(rgb(if too_long { t::DANGER } else { t::TEXT_DIM }))
-                    .child(format!("{length} / {LINKEDIN_LIMIT} characters · {link_note}")),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(rgb(if too_long { t::DANGER } else { t::TEXT_DIM }))
+                            .child(format!("{length} / {LINKEDIN_LIMIT} characters · {link_note}")),
+                    )
+                    .when(p.ai_ready, |d| {
+                        d.child(
+                            button("promote-ai", if p.summarizing { "Writing…" } else { "Write with AI" }, false)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.promote_summarize(cx))),
+                        )
+                    }),
             )
             .child(timings)
             .when(p.timing == "schedule", |d| {
@@ -367,6 +520,29 @@ impl Relay {
                         .child(div().w(px(180.)).px(px(10.)).py(px(6.)).rounded(px(t::R_BUTTON)).border_1().border_color(rgb(t::BORDER)).child(v.promo_due.clone()))
                         .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("Local time, YYYY-MM-DD HH:MM")),
                 )
+            })
+            .child(
+                chip("promo-follow".into(), "Follow-ups 3 and 7 days later".to_string(), with_follow)
+                    .when(p.timing == "draft", |d| d.opacity(0.5))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(p) = this.posts.as_mut().and_then(|v| v.promote.as_mut())
+                            && p.timing != "draft"
+                        {
+                            p.follow_ups = !p.follow_ups;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(with_follow, |d| {
+                d.children(v.promo_follow.iter().zip(FOLLOW_UP_DAYS).map(|(e, days)| {
+                    let n = promotion_length(e.read(cx).text(), &p.url, &p.note);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(format!("{days} days later · {n} characters")))
+                        .child(div().h(px(80.)).rounded(px(t::R_BUTTON)).border_1().border_color(rgb(t::BORDER)).bg(rgb(t::BG)).child(e.clone()))
+                }))
             })
             .children(error)
             .child(
@@ -420,6 +596,17 @@ mod tests {
         assert_eq!(promotion_length("hi", url, ""), 2 + url.len() + 2);
         assert_eq!(promotion_length(&format!("hi {url}"), url, ""), 3 + url.len());
         assert_eq!(promotion_length("hi", url, "note"), 2 + url.len() + 2 + 6);
+    }
+
+    #[test]
+    fn follow_ups() {
+        assert_eq!(follow_up_text("T", "D", 3), "In case you missed it: T\n\nD");
+        assert_eq!(follow_up_text("T", "", 7), "A week ago I published T.");
+        let tz = TimeZone::UTC;
+        let now = "2026-12-13T15:00:00Z".parse::<Timestamp>().unwrap().to_zoned(tz);
+        assert_eq!(follow_up_at(None, 3, &now).to_string(), "2026-12-16T09:00:00Z");
+        let due: Timestamp = "2026-12-20T14:30:00Z".parse().unwrap();
+        assert_eq!(follow_up_at(Some(due), 7, &now).to_string(), "2026-12-27T14:30:00Z");
     }
 
     #[test]

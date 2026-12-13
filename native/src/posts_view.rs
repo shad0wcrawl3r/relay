@@ -75,6 +75,8 @@ pub struct PostsView {
     pub promote: Option<crate::promote_view::Promote>,
     pub promo_text: Entity<TextEditor>,
     pub promo_due: Entity<TextInput>,
+    /// The follow-ups' texts (promote_view::FOLLOW_UP_DAYS).
+    pub promo_follow: Vec<Entity<TextEditor>>,
     _subs: Vec<Subscription>,
 }
 
@@ -212,6 +214,7 @@ impl Relay {
         let image = cx.new(|cx| TextInput::new("architecture diagram", cx));
         let promo_text = cx.new(|cx| TextEditor::new("What do you want to say about it?", cx));
         let promo_due = cx.new(|cx| TextInput::new("2026-12-14 09:00", cx));
+        let promo_follow: Vec<Entity<TextEditor>> = (0..2).map(|_| cx.new(|cx| TextEditor::new("A follow-up", cx))).collect();
         let subs = vec![
             cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
                 if let InputEvent::Changed = ev {
@@ -234,6 +237,13 @@ impl Relay {
                 _ => {}
             }),
         ];
+        let mut subs = subs;
+        for e in &promo_follow {
+            subs.push(cx.subscribe_in(e, window, |this, _, ev: &EditorEvent, window, cx| match ev {
+                EditorEvent::Changed => cx.notify(),
+                EditorEvent::Cancel => this.close_post_dialog(window, cx),
+            }));
+        }
         self.posts = Some(PostsView {
             list: None,
             syncing: false,
@@ -246,6 +256,7 @@ impl Relay {
             promote: None,
             promo_text,
             promo_due,
+            promo_follow,
             _subs: subs,
         });
         let Some(core) = self.plane.core.clone() else { return };
