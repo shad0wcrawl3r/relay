@@ -33,6 +33,17 @@ pub struct Project {
     pub source: String,
     pub states: Vec<State>,
     pub items: Vec<Item>,
+    pub cycles: Vec<Cycle>,
+}
+
+/// A Plane cycle: dates only (YYYY-MM-DD, possibly with a time).
+#[derive(Deserialize, Default, Clone)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Cycle {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
 }
 
 #[derive(Deserialize, Default, Clone)]

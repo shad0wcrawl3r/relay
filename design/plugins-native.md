@@ -263,6 +263,7 @@ plugin's.
      (`native/src/timeline_view.rs`) shows Buffer posts (Calendar),
      published Dev.to articles and Plane due dates by day, Daily or Weekly;
      steps that follow each other quickly load once, and locked projects
-     never show. Plane cycles and the peeking weeks are still to come.
+     never show. Plane cycles mark the days they start and end, and the weeks
+     either side peek in, faded, to step to.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

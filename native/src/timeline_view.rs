@@ -81,13 +81,16 @@ pub enum Entry {
     Buffer { at: Timestamp, post: Value },
     Article { at: Timestamp, row: Value },
     Due { project: Box<Project>, item: Box<plane::Item> },
+    /// A cycle starting or ending that day.
+    Cycle { name: String, starts: bool, project: String },
 }
 
 impl Entry {
     fn rank(&self) -> (u8, i64) {
         match self {
-            Entry::Due { .. } => (0, 0),
-            Entry::Buffer { at, .. } | Entry::Article { at, .. } => (1, at.as_second()),
+            Entry::Cycle { .. } => (0, 0),
+            Entry::Due { .. } => (1, 0),
+            Entry::Buffer { at, .. } | Entry::Article { at, .. } => (2, at.as_second()),
         }
     }
 }
@@ -122,7 +125,14 @@ pub fn by_day(buffer: &[Value], articles: &[Value], projects: &[Project], tz: &T
             if p.state(&it.state_id).is_some_and(plane::State::is_done) {
                 continue;
             }
-            put(date, Entry::Due { project: Box::new(Project { items: vec![], ..p.clone() }), item: Box::new(it.clone()) });
+            put(date, Entry::Due { project: Box::new(Project { items: vec![], cycles: vec![], ..p.clone() }), item: Box::new(it.clone()) });
+        }
+        for c in &p.cycles {
+            for (date, starts) in [(&c.start_date, true), (&c.end_date, false)] {
+                if let Some(d) = date.get(..10).and_then(|d| d.parse::<Date>().ok()) {
+                    put(d, Entry::Cycle { name: c.name.clone(), starts, project: p.name.clone() });
+                }
+            }
         }
     }
     for list in days.values_mut() {
@@ -315,6 +325,7 @@ impl Relay {
                 self.go(Route::Posts, window, cx);
                 self.open_post(id, window, cx);
             }
+            Entry::Cycle { .. } => {}
             Entry::Due { project, item } => {
                 let Some(state) = project.state(&item.state_id).cloned() else { return };
                 self.go(Route::Project(project.id.clone()), window, cx);
@@ -446,7 +457,9 @@ impl Relay {
                 .flex_col()
                 .gap(px(6.))
                 .child(div().flex().gap(px(6.)).children(WEEKDAYS.map(|d| div().flex_1().px(px(4.)).text_size(px(11.)).text_color(rgb(t::TEXT_DIM)).child(d))))
-                .child(div().flex().gap(px(6.)).children(week.iter().map(|&d| self.timeline_day_card(d, days.get(&d).map_or(&[][..], Vec::as_slice), d == v.day, d == today, cx))))
+                .child(self.timeline_peek(&days, v.day, -1, today, cx))
+                .child(div().flex().gap(px(6.)).children(week.iter().map(|&d| self.timeline_day_card(d, days.get(&d).map_or(&[][..], Vec::as_slice), d == v.day, d == today, true, cx))))
+                .child(self.timeline_peek(&days, v.day, 1, today, cx))
         });
 
         let entries = days.get(&v.day).cloned().unwrap_or_default();
@@ -492,6 +505,30 @@ impl Relay {
             .into_any_element()
     }
 
+    /// Half of the week before or after, faded; clicking it steps there.
+    fn timeline_peek(&self, days: &BTreeMap<Date, Vec<Entry>>, day: Date, side: i32, today: Date, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let other = day.checked_add((7 * side).days()).unwrap_or(day);
+        let row = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .flex()
+            .gap(px(6.))
+            .when(side < 0, |d| d.bottom_0())
+            .when(side > 0, |d| d.top_0())
+            .children(week_of(other).into_iter().map(|d| self.timeline_day_card(d, days.get(&d).map_or(&[][..], Vec::as_slice), false, d == today, false, cx)));
+        div()
+            .id(if side < 0 { "tl-peek-before" } else { "tl-peek-after" })
+            .relative()
+            .h(px(38.))
+            .overflow_hidden()
+            .opacity(0.4)
+            .cursor_pointer()
+            .hover(|d| d.opacity(0.75))
+            .child(row)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.timeline_step(side, cx)))
+    }
+
     fn timeline_view_mode(&mut self, weekly: bool, cx: &mut Context<Self>) {
         let Some(v) = self.timeline.as_mut() else { return };
         if v.weekly != weekly {
@@ -500,11 +537,12 @@ impl Relay {
         }
     }
 
-    fn timeline_day_card(&self, d: Date, entries: &[Entry], selected: bool, today: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn timeline_day_card(&self, d: Date, entries: &[Entry], selected: bool, today: bool, click: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let posts: Vec<&Value> = entries.iter().filter_map(|e| if let Entry::Buffer { post, .. } = e { Some(post) } else { None }).collect();
         let failed = posts.iter().filter(|p| str_of(p, "status") == "error").count();
         let articles = entries.iter().filter(|e| matches!(e, Entry::Article { .. })).count();
         let due = entries.iter().filter(|e| matches!(e, Entry::Due { .. })).count();
+        let cycle = entries.iter().any(|e| matches!(e, Entry::Cycle { .. }));
         let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
         let mut parts = vec![];
         if !posts.is_empty() {
@@ -538,7 +576,8 @@ impl Relay {
                     .gap(px(6.))
                     .child(div().text_size(px(15.)).text_color(rgb(if today || selected { t::TEXT_STRONG } else { t::TEXT })).child(d.day().to_string()))
                     .when(d.day() == 1, |x| x.child(div().text_size(px(10.)).text_color(rgb(t::TEXT_DIM)).child(d.strftime("%b").to_string())))
-                    .when(today, |x| x.child(div().ml_auto().text_size(px(10.)).text_color(rgb(0x60a5fa)).child("Today"))),
+                    .when(today, |x| x.child(div().ml_auto().text_size(px(10.)).text_color(rgb(0x60a5fa)).child("Today")))
+                    .when(cycle && !today, |x| x.child(div().ml_auto().text_size(px(10.)).text_color(rgb(t::TEXT_MUTED)).child("⚑"))),
             )
             .child(
                 div()
@@ -551,7 +590,7 @@ impl Relay {
                     .when(due > 0, |x| x.child(div().size(px(6.)).rounded(px(1.)).bg(rgb(DUE)))),
             )
             .child(div().mt_auto().truncate().text_size(px(10.5)).text_color(rgb(if failed > 0 { t::DANGER } else { t::TEXT_DIM })).child(summary))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.timeline_pick(d, cx)))
+            .when(click, |x| x.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.timeline_pick(d, cx))))
     }
 
     fn timeline_entry(&self, i: usize, e: Entry, channels: &[Value], cx: &mut Context<Self>) -> gpui::Div {
@@ -653,9 +692,21 @@ impl Relay {
                         ),
                 )
             }
+            Entry::Cycle { name, starts, project } => card().child(when("All day".into())).child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .text_color(rgb(t::TEXT_MUTED))
+                    .child("⚑")
+                    .child(div().text_color(rgb(t::TEXT_STRONG)).child(name.clone()))
+                    .child(format!("{} · {project}", if *starts { "starts" } else { "ends" })),
+            ),
             Entry::Due { project, item } => {
                 let state = project.state(&item.state_id).map(|s| format!(" · {}", s.name)).unwrap_or_default();
-                let color = u32::from_str_radix(project.color.trim_start_matches('#'), 16).unwrap_or(DUE);
+                let color = project.glyph().bg;
                 card().child(when("Due".into())).child(
                     div()
                         .id(SharedString::from(format!("tl-open-{i}")))
@@ -705,6 +756,7 @@ fn legend() -> gpui::Div {
         }))
         .child(dot(ARTICLE, "Published on Dev.to", false))
         .child(dot(DUE, "Due in Plane", false))
+        .child(div().flex().items_center().gap(px(6.)).child("⚑").child("Cycle starts or ends"))
 }
 
 #[cfg(test)]
@@ -740,6 +792,7 @@ mod tests {
         ];
         let item = |id: &str, state: &str| plane::Item { id: id.into(), state_id: state.into(), target_date: "2026-12-14".into(), ..Default::default() };
         p.items = vec![item("open", "todo"), item("finished", "done")];
+        p.cycles = vec![plane::Cycle { name: "Sprint".into(), start_date: "2026-12-14".into(), end_date: "2026-12-14T00:00:00Z".into(), ..Default::default() }];
         let mut locked = p.clone();
         locked.locked = true;
 
@@ -749,10 +802,11 @@ mod tests {
             .map(|e| match e {
                 Entry::Buffer { post, .. } | Entry::Article { row: post, .. } => str_of(post, "id").to_string(),
                 Entry::Due { item, .. } => item.id.clone(),
+                Entry::Cycle { name, .. } => name.clone(),
             })
             .collect();
-        // Due first; then by time, a sent post by when it went out.
-        assert_eq!(ids, ["open", "b1", "a", "b2"]);
+        // Cycles, then due items; then by time, a sent post by when it went out.
+        assert_eq!(ids, ["Sprint", "Sprint", "open", "b1", "a", "b2"]);
         assert_eq!(days.len(), 1);
     }
 }
