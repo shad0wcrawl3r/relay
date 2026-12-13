@@ -32,16 +32,20 @@ that was dropped.)
 - **A per-launch, per-plugin secret** goes in the `relay-secret` metadata of
   every call, both ways. A call without it is refused (PS-3).
 - **Starting a plugin:**
-  1. Relay starts it with `RELAY_PLUGIN_ID`, `RELAY_PLUGIN_SOCKET`,
-     `RELAY_HOST_SOCKET` and `RELAY_PLUGIN_SECRET`, and only `PATH`,
-     `HOME`, `LANG` and `TMPDIR` from its own environment.
+  1. Relay starts it with `RELAY_PLUGIN_ID`, `RELAY_PLUGIN_SOCKET` and
+     `RELAY_HOST_SOCKET`, and only `PATH`, `HOME`, `LANG` and `TMPDIR`
+     from its own environment. The secret is the first line of the
+     plugin's stdin, not an environment variable: on macOS, other
+     processes of the same user can read a process's environment.
   2. The plugin serves its socket, then writes `ready` on stdout.
   3. Relay calls `Hello {protocol, relay_version, plugin_id}`; the plugin
      answers `{protocol, plugin_id, version}`. A different protocol, a
      different ID or no `ready` within 5 s means the plugin is refused
      (PS-4).
-- **When Relay goes away, the plugin exits:** its stdin is a pipe from
-  Relay, and the SDK exits at EOF (PS-6). Relay kills the child when it
+- **When Relay goes away, the plugin exits:** its stdin stays a pipe from
+  Relay after the secret, and the SDK exits at EOF (PS-6).
+- **Only declared events get through:** `Host.Emit` refuses an event the
+  manifest doesn't list in `emits`, so the flow graph (§5a) holds. Relay kills the child when it
   drops it, and restarts a crashed plugin with backoff: 0.5 s, doubling,
   capped at 30 s, reset after 60 s up (PS-5).
 - **Unix only for now.** Windows (third-class) needs AF_UNIX through a
@@ -140,7 +144,7 @@ declared, so the connections can be drawn as a produces/consumes flow.
 
 ## 7. Order
 
-1. **Swarm run `plugins-1`** (the `relay-plugin` crate):
+1. **Done (2026-12-13)**, the `relay-plugin` crate:
    - manifest, wire, registry, gate, process and the SDK;
    - an echo test plugin and host tests;
    - the built-in manifests;
