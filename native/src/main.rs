@@ -317,6 +317,11 @@ impl Relay {
                 return;
             }
             while let Ok(ev) = events.recv().await {
+                // Clear all data: the core is shutting down; so does the app.
+                if ev.name == "app:quit" {
+                    this.update(cx, |_, cx| cx.quit()).ok();
+                    break;
+                }
                 if ev.name == "plugin:call" {
                     this.update(cx, |this, cx| this.answer_core(ev.data, cx)).ok();
                     continue;

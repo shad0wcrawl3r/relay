@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/shad0wcrawl3r/relay/internal/config"
+	"github.com/zalando/go-keyring"
 )
 
 func TestBotTokenMatchesSample(t *testing.T) {
@@ -80,5 +82,39 @@ func TestInstallationReadsWorkspace(t *testing.T) {
 	slug, id, err := installation(context.Background(), config.GetConfig(), "bot", "inst-1")
 	if err != nil || slug != "my-ws" || id != "inst-1" {
 		t.Errorf("slug=%q id=%q err=%v", slug, id, err)
+	}
+}
+
+// Another copy of Relay minted a token since this one loaded its own: a
+// 401 uses that one instead of minting again, which would revoke it.
+func TestRefreshUsesTokenAnotherCopySaved(t *testing.T) {
+	keyring.MockInit()
+	minted := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		minted++
+		fmt.Fprint(w, `{"access_token":"minted","expires_in":3600}`)
+	}))
+	defer srv.Close()
+	config.Override(func(c *config.Config) {
+		c.Plane.BaseURL = srv.URL
+		c.Plane.ClientID, c.Plane.ClientSecret = "id", "secret"
+	})
+	a := &auth{}
+	old := &Token{AccessToken: "old", InstallationID: "inst-1", Workspace: "w"}
+	if err := a.store(old); err != nil {
+		t.Fatal(err)
+	}
+	other := &auth{}
+	if err := other.store(&Token{AccessToken: "theirs", InstallationID: "inst-1", Workspace: "w", Expiry: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.refresh(context.Background(), old)
+	if err != nil || got.AccessToken != "theirs" || minted != 0 {
+		t.Fatalf("refresh = %+v, %v; minted %d", got, err, minted)
+	}
+	// The same token failing again means it's revoked: mint.
+	got, err = a.refresh(context.Background(), got)
+	if err != nil || got.AccessToken != "minted" || minted != 1 {
+		t.Fatalf("second refresh = %+v, %v; minted %d", got, err, minted)
 	}
 }

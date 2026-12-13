@@ -73,6 +73,10 @@ type starter interface {
 type stopper interface{ ServiceShutdown() error }
 
 func main() {
+	// Clear all data runs the core again this way once it has exited.
+	if clearDataCommand(os.Args[1:]) {
+		return
+	}
 	f := os.NewFile(3, "ui")
 	conn, err := net.FileConn(f)
 	f.Close()

@@ -72,6 +72,9 @@ type Settings struct {
 	// SecretsFile is set on Linux without a keychain: the plain file that
 	// holds Relay's secrets instead (internal/keychain).
 	SecretsFile string `json:"secretsFile"`
+	// TestCopy: RELAY_APP_DIR is set, so Clear all data removes only this
+	// copy's folder (cleardata.go).
+	TestCopy bool `json:"testCopy"`
 }
 
 type SettingsInput struct {
@@ -110,6 +113,7 @@ func (s *SettingsService) Get() Settings {
 		TerminalCloseOnExit: c.Terminal.CloseOnExit,
 		AutoLockMinutes:     c.Privacy.AutoLockMinutes,
 		SecretsFile:         secretsFile(),
+		TestCopy:            testCopy(),
 	}
 }
 

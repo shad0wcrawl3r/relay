@@ -95,6 +95,9 @@ func webviewDirs() []string {
 // its folders open (WebView2 locks them), so running skips their errors:
 // the helper from clearAfterQuit deletes them once Relay has exited.
 func clearAllData(running bool) error {
+	if testCopy() {
+		return removeDir(config.AppDir())
+	}
 	var errs []error
 	for _, name := range keychainAccounts() {
 		err := keychain.Delete(config.KeyringService, name)
@@ -121,6 +124,12 @@ func clearAllData(running bool) error {
 	}
 	return errors.Join(errs...)
 }
+
+// testCopy is true when RELAY_APP_DIR points this copy at its own folder.
+// Its keychain entries are still the user's own Relay's (vault key,
+// sign-ins), and so are the webview's storage and defaults: clearing a test
+// copy removes only its folder.
+func testCopy() bool { return os.Getenv("RELAY_APP_DIR") != "" }
 
 // removeDir deletes dir, refusing anything that isn't named for Relay so a
 // bad environment can't point it at a home or system folder.

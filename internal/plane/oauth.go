@@ -68,6 +68,23 @@ func (a *auth) load() (*Token, error) {
 	return a.token, nil
 }
 
+// reread loads the keychain's token, replacing the one held, or returns
+// nil when there's none.
+func (a *auth) reread() *Token {
+	raw, err := keychain.Get(keyringService, keyringUser)
+	if err != nil {
+		return nil
+	}
+	var t Token
+	if json.Unmarshal([]byte(raw), &t) != nil || t.AccessToken == "" {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.token = &t
+	return &t
+}
+
 func (a *auth) store(t *Token) error {
 	raw, err := json.Marshal(t)
 	if err != nil {
@@ -214,8 +231,16 @@ func (a *auth) valid(ctx context.Context) (*Token, error) {
 }
 
 // refresh mints a fresh bot token for the stored installation. Bot tokens
-// carry no refresh token; client_credentials is repeatable.
+// carry no refresh token; client_credentials is repeatable. Another copy of
+// Relay (the native app, a test copy) shares the keychain entry, and
+// minting replaces the token it holds; so the keychain is read first, and a
+// newer token there is used rather than minting one that would knock the
+// other copy out in turn.
 func (a *auth) refresh(ctx context.Context, t *Token) (*Token, error) {
+	if stored := a.reread(); stored != nil && stored.AccessToken != t.AccessToken &&
+		(stored.Expiry.IsZero() || time.Until(stored.Expiry) > time.Minute) {
+		return stored, nil
+	}
 	if t.InstallationID == "" {
 		return nil, ErrNotConnected
 	}

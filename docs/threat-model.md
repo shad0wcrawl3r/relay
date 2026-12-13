@@ -50,6 +50,11 @@ hold as described in [SECURITY.md](../SECURITY.md).
 - On Linux without a Secret Service (WSL), Relay falls back to a 0600 file,
   and only when the keychain can't be reached, never when it refuses. Settings
   shows the path while that fallback is in use.
+- A test copy (`RELAY_APP_DIR`) keeps its files in its own folder but shares
+  the user's keychain entries. Clear all data there deletes only that folder,
+  never the vault key or sign-ins of the user's own Relay. Copies sharing
+  the Plane sign-in reread the keychain before minting a new bot token, so
+  one copy doesn't revoke the token another just saved.
 
 ### Signing in: the OAuth callback
 

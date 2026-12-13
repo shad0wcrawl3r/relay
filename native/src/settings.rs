@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::theme as t;
 use crate::ui::input::{InputEvent, TextInput};
 use crate::Relay;
+use crate::posts_view::button;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -49,6 +50,11 @@ pub struct SettingsView {
     pub tmux_conf: String,
     pub saving: bool,
     pub error: Option<String>,
+    /// Signing in to or out of Plane is under way.
+    pub plane_busy: bool,
+    /// Clear all data was clicked once and asks to confirm.
+    pub confirm_clear: bool,
+    pub clearing: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -161,6 +167,9 @@ impl Relay {
             tmux_conf,
             saving: false,
             error: None,
+            plane_busy: false,
+            confirm_clear: false,
+            clearing: false,
             _subs: subs,
         }
     }
@@ -267,7 +276,7 @@ impl Relay {
         );
         let (body, wide) = match tab {
             "Plugins" => (self.plugins_page(cx), true),
-            "Storage" => (self.storage_section(), false),
+            "Storage" => (self.storage_section(cx), false),
             _ => (self.form_section(tab, cx), false),
         };
         div()
@@ -301,12 +310,25 @@ impl Relay {
         let mut body = div().flex().flex_col();
         if tab == "Plane" {
             let connected = s.saved.get("planeConnected").and_then(Value::as_bool).unwrap_or(false);
-            let conn = if connected {
+            let conn = if s.plane_busy && !connected {
+                "Waiting for Plane in your browser…".to_string()
+            } else if connected {
                 format!("Connected to {}", get("connectedSlug"))
             } else {
-                "Not connected. Connect in the Relay app for now.".to_string()
+                "Not connected.".to_string()
             };
-            body = body.child(Self::row("Connection", "Signing in and out moves here later.", div().text_color(rgb(t::TEXT_MUTED)).child(conn)));
+            let action = if connected {
+                button("plane-sign-out", if s.plane_busy { "Signing out…" } else { "Sign out" }, false)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.plane_sign(false, cx)))
+            } else {
+                button("plane-sign-in", if s.plane_busy { "Waiting…" } else { "Connect Plane" }, true)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.plane_sign(true, cx)))
+            };
+            body = body.child(Self::row(
+                "Connection",
+                "Signing out removes Relay's Plane token from the keychain. Every copy of Relay on this Mac shares it.",
+                div().flex().items_center().gap(px(12.)).child(div().text_color(rgb(t::TEXT_MUTED)).child(conn)).child(action),
+            ));
         }
         for f in s.fields.iter().filter(|f| f.section == tab) {
             let input = div()
@@ -373,7 +395,63 @@ impl Relay {
         .into_any_element()
     }
 
-    fn storage_section(&self) -> gpui::AnyElement {
+    /// Connects Plane (waits for the browser) or signs out, then rereads
+    /// Settings for the connection it shows.
+    fn plane_sign(&mut self, connect: bool, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let Some(s) = self.settings.as_mut().filter(|s| !s.plane_busy) else { return };
+        s.plane_busy = true;
+        let call = core.call(if connect { "PlaneService.Connect" } else { "PlaneService.Disconnect" }, vec![]);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            let saved = core.call("SettingsService.Get", vec![]).await;
+            this.update(cx, |this, cx| {
+                if let Some(s) = this.settings.as_mut() {
+                    s.plane_busy = false;
+                    if let Ok(v) = saved {
+                        s.saved["planeConnected"] = v["planeConnected"].clone();
+                        s.saved["connectedSlug"] = v["connectedSlug"].clone();
+                    }
+                }
+                match res {
+                    Ok(_) if connect => this.toast("Connected to Plane", false, false, cx),
+                    Ok(_) => this.toast("Signed out of Plane", false, false, cx),
+                    Err(e) => this.toast(format!("Plane: {e:#}"), true, false, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Deletes everything Relay stores (SettingsService.ClearAllData), then
+    /// quits; relay-core clears again once it has exited.
+    fn clear_all_data(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let Some(s) = self.settings.as_mut().filter(|s| s.confirm_clear && !s.clearing) else { return };
+        s.clearing = true;
+        let call = core.call("SettingsService.ClearAllData", vec![]);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            this.update(cx, |this, cx| match res {
+                Ok(_) => cx.quit(),
+                Err(e) => {
+                    if let Some(s) = this.settings.as_mut() {
+                        s.clearing = false;
+                        s.confirm_clear = false;
+                    }
+                    this.toast(format!("Some data couldn't be cleared: {e:#}"), true, true, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn storage_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(s) = &self.settings else { return self.not_loaded() };
         let get = |k: &str| as_text(s.saved.get(k).unwrap_or(&Value::Null));
         let mut body = div()
@@ -389,6 +467,46 @@ impl Relay {
                 div().text_color(rgb(t::WARN)).child(secrets),
             ));
         }
+        let test_copy = s.saved.get("testCopy").and_then(Value::as_bool).unwrap_or(false);
+        let hint = if test_copy {
+            "This is a test copy (RELAY_APP_DIR): only its folder is deleted. Keychain entries belong to your own Relay and stay."
+        } else {
+            "Deletes Relay's settings, caches, posts, sign-ins and keys from this Mac, then quits. Articles on Dev.to and posts in Buffer stay."
+        };
+        let control = if s.confirm_clear {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    button("clear-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(s) = this.settings.as_mut() {
+                            s.confirm_clear = false;
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .id("clear-confirm")
+                        .px(px(12.))
+                        .py(px(6.))
+                        .rounded(px(t::R_BUTTON))
+                        .cursor_pointer()
+                        .bg(rgb(t::DANGER))
+                        .text_color(rgb(t::TEXT_STRONG))
+                        .child(if s.clearing { "Clearing…" } else { "Delete everything and quit" })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all_data(cx))),
+                )
+        } else {
+            div().child(button("clear-data", "Clear all data…", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(s) = this.settings.as_mut() {
+                    s.confirm_clear = true;
+                }
+                cx.notify();
+            })))
+        };
+        body = body.child(Self::row("Clear all data", hint, control));
         body.into_any_element()
     }
 }

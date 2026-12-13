@@ -65,6 +65,29 @@ func TestClearAllData(t *testing.T) {
 	}
 }
 
+// A test copy (RELAY_APP_DIR) shares the user's keychain: clearing it
+// removes its folder and nothing else.
+func TestClearTestCopyKeepsKeychain(t *testing.T) {
+	keyring.MockInit()
+	app := filepath.Join(t.TempDir(), "relay-test")
+	t.Setenv("RELAY_APP_DIR", app)
+	if err := os.MkdirAll(filepath.Join(app, "posts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.Set(config.KeyringService, "data-key", "users"); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearAllData(true); err != nil {
+		t.Fatalf("clearAllData: %v", err)
+	}
+	if _, err := os.Stat(app); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("test copy's folder still there: %v", err)
+	}
+	if v, err := keyring.Get(config.KeyringService, "data-key"); err != nil || v != "users" {
+		t.Errorf("the user's vault key was touched: %q, %v", v, err)
+	}
+}
+
 func TestRemoveDirRefusesOtherFolders(t *testing.T) {
 	dir := t.TempDir()
 	if err := removeDir(dir); err == nil {
