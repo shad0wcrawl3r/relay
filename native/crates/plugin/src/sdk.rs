@@ -1,144 +1,201 @@
 //! The plugin side (design/plugins-native.md §1).
 //!
-//! A plugin executable calls `serve` with its handler. The host connected
-//! fd 3 before starting it; `serve` answers the handshake there and then
-//! runs each request on its own thread, so a handler can call the core.
+//! A plugin executable calls `serve` with its handler. Relay started it
+//! with the socket paths in its environment and the secret on the first
+//! line of stdin. `serve` serves the `Plugin` service, writes `ready`, and
+//! exits when stdin closes, which happens when Relay goes away (PS-6).
+//! Each call runs the handler on a blocking thread, so a handler may call
+//! back into Relay through its `Ctx`.
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::fd::FromRawFd;
-use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
+use tokio_stream::wrappers::UnixListenerStream;
+use tonic::metadata::MetadataValue;
+use tonic::service::interceptor::InterceptedService;
+use tonic::transport::{Channel, Server};
+use tonic::{Request, Response, Status};
 
-use crate::wire::{self, HelloReply, Message};
+use crate::process::{AddSecret, CheckSecret, bind, channel};
+use crate::proto::host_client::HostClient;
+use crate::proto::plugin_server::{Plugin, PluginServer};
+use crate::proto::{self, PROTOCOL};
 
-type Pending = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>>;
+type Host = HostClient<InterceptedService<Channel, AddSecret>>;
 
-/// What a handler can do besides answering: emit events, call the core.
+/// What a handler can do besides answering: call into Relay.
+/// Each call needs the manifest permission named in the proto.
 pub struct Ctx {
-    out: Arc<Mutex<UnixStream>>,
-    next: AtomicU64,
-    pending: Pending,
+    host: Host,
+    rt: tokio::runtime::Handle,
 }
 
 impl Ctx {
-    fn new(out: UnixStream) -> Self {
-        Self { out: Arc::new(Mutex::new(out)), next: AtomicU64::new(1), pending: Pending::default() }
+    fn run<T, F>(&self, f: impl FnOnce(Host) -> F) -> Result<T, String>
+    where
+        F: Future<Output = Result<Response<T>, Status>>,
+    {
+        self.rt.block_on(f(self.host.clone())).map(Response::into_inner).map_err(|s| s.message().to_string())
     }
 
-    fn write(&self, m: &Message) -> std::io::Result<()> {
-        self.out.lock().unwrap().write_all(wire::encode(m).as_bytes())
+    pub fn vault_get(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+        let req = proto::KeyRequest { key: key.into() };
+        let r = self.run(|mut h| async move { h.vault_get(req).await })?;
+        Ok(r.found.then_some(r.value))
     }
 
-    /// Sends an event to the host.
-    pub fn emit(&self, event: &str, data: Value) {
-        let _ = self.write(&Message::Event { event: event.into(), data });
+    pub fn vault_put(&self, key: &str, value: &[u8]) -> Result<(), String> {
+        let req = proto::BytesPut { key: key.into(), value: value.to_vec() };
+        self.run(|mut h| async move { h.vault_put(req).await }).map(drop)
     }
 
-    /// Calls a core method (Vault.Get, Log.Write, …) and waits for the answer.
-    pub fn call_core(&self, method: &str, args: Vec<Value>) -> Result<Value, String> {
-        let gone = || "Relay isn't running".to_string();
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel();
-        self.pending.lock().unwrap().insert(id, tx);
-        if self.write(&Message::Request { id, method: method.into(), args }).is_err() {
-            self.pending.lock().unwrap().remove(&id);
-            return Err(gone());
+    pub fn vault_delete(&self, key: &str) -> Result<(), String> {
+        let req = proto::KeyRequest { key: key.into() };
+        self.run(|mut h| async move { h.vault_delete(req).await }).map(drop)
+    }
+
+    pub fn secret_get(&self, key: &str) -> Result<Option<String>, String> {
+        let req = proto::KeyRequest { key: key.into() };
+        let r = self.run(|mut h| async move { h.secret_get(req).await })?;
+        Ok(r.found.then_some(r.value))
+    }
+
+    pub fn secret_set(&self, key: &str, value: &str) -> Result<(), String> {
+        let req = proto::StringPut { key: key.into(), value: value.into() };
+        self.run(|mut h| async move { h.secret_set(req).await }).map(drop)
+    }
+
+    /// `privacy_keys` name the Plane projects or modules the prompt's content
+    /// comes from; Relay sends locked content only to a private provider.
+    pub fn ai_complete(&self, system: &str, prompt: &str, privacy_keys: &[String]) -> Result<String, String> {
+        let req = proto::AiRequest { system: system.into(), prompt: prompt.into(), privacy_keys: privacy_keys.to_vec() };
+        Ok(self.run(|mut h| async move { h.ai_complete(req).await })?.text)
+    }
+
+    /// `level` is debug, info, warn or error.
+    pub fn log(&self, level: &str, message: &str) -> Result<(), String> {
+        let req = proto::LogRequest { level: level.into(), message: message.into() };
+        self.run(|mut h| async move { h.log(req).await }).map(drop)
+    }
+
+    pub fn notify(&self, title: &str, body: &str) -> Result<(), String> {
+        let req = proto::NotifyRequest { title: title.into(), body: body.into() };
+        self.run(|mut h| async move { h.notify(req).await }).map(drop)
+    }
+
+    /// Sends an event. The manifest must declare it in `emits`.
+    pub fn emit(&self, event: &str, data: Value) -> Result<(), String> {
+        let req = proto::EventRequest { event: event.into(), data_json: data.to_string() };
+        self.run(|mut h| async move { h.emit(req).await }).map(drop)
+    }
+}
+
+type Handler = dyn Fn(&Ctx, &str, Vec<Value>) -> Result<Value, String> + Send + Sync;
+
+struct Service {
+    protocol: u32,
+    plugin_id: String,
+    version: String,
+    ctx: Arc<Ctx>,
+    handler: Arc<Handler>,
+}
+
+#[tonic::async_trait]
+impl Plugin for Service {
+    async fn hello(&self, _: Request<proto::HelloRequest>) -> Result<Response<proto::HelloReply>, Status> {
+        Ok(Response::new(proto::HelloReply {
+            protocol: self.protocol,
+            plugin_id: self.plugin_id.clone(),
+            version: self.version.clone(),
+        }))
+    }
+
+    async fn invoke(&self, req: Request<proto::InvokeRequest>) -> Result<Response<proto::InvokeReply>, Status> {
+        let req = req.into_inner();
+        let args: Vec<Value> = serde_json::from_str(&req.args_json)
+            .map_err(|e| Status::invalid_argument(format!("{}: args must be a JSON array: {e}", req.method)))?;
+        let (ctx, handler) = (self.ctx.clone(), self.handler.clone());
+        let result = tokio::task::spawn_blocking(move || handler(&ctx, &req.method, args))
+            .await
+            .map_err(|_| Status::internal("the handler panicked"))?;
+        match result {
+            Ok(v) => Ok(Response::new(proto::InvokeReply { result_json: v.to_string() })),
+            Err(e) => Err(Status::unknown(e)),
         }
-        rx.recv().map_err(|_| gone())?
     }
 }
 
-/// Serves requests on fd 3 until the host closes it, then exits the process.
-pub fn serve<F>(plugin_id: &str, version: &str, handler: F) -> !
+/// Serves calls from Relay until it goes away, then exits the process.
+/// The plugin id comes from RELAY_PLUGIN_ID.
+pub fn serve<F>(version: &str, handler: F) -> !
 where
     F: Fn(&Ctx, &str, Vec<Value>) -> Result<Value, String> + Send + Sync + 'static,
 {
-    serve_with_protocol(wire::PROTOCOL, plugin_id, version, handler)
+    serve_with_protocol(PROTOCOL, version, handler)
 }
 
-/// Like serve, answering the handshake with `protocol`.
+/// Like serve, answering `Hello` with `protocol`.
 /// Tests use it to pretend to be another version.
-pub fn serve_with_protocol<F>(protocol: u32, plugin_id: &str, version: &str, handler: F) -> !
+pub fn serve_with_protocol<F>(protocol: u32, version: &str, handler: F) -> !
 where
     F: Fn(&Ctx, &str, Vec<Value>) -> Result<Value, String> + Send + Sync + 'static,
 {
-    // SAFETY: F_GETFD only reads the descriptor's flags.
-    if unsafe { libc::fcntl(3, libc::F_GETFD) } == -1 {
-        eprintln!("{plugin_id}: start me from Relay (no connection on fd 3)");
-        std::process::exit(2);
-    }
-    // SAFETY: fd 3 is open and nothing else in this process owns it.
-    let stream = unsafe { UnixStream::from_raw_fd(3) };
-    let Ok(out) = stream.try_clone() else {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    let (Some(id), Some(socket), Some(host_socket)) =
+        (env("RELAY_PLUGIN_ID"), env("RELAY_PLUGIN_SOCKET"), env("RELAY_HOST_SOCKET"))
+    else {
+        eprintln!("start me from Relay: RELAY_PLUGIN_ID, RELAY_PLUGIN_SOCKET or RELAY_HOST_SOCKET is missing");
         std::process::exit(2);
     };
-    let ctx = Arc::new(Ctx::new(out));
-    let handler = Arc::new(handler);
-    let hello = HelloReply { protocol, plugin_id: plugin_id.into(), version: version.into() };
+    let plugin_id = id.to_string_lossy().into_owned();
 
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => std::process::exit(0),
-            Ok(_) => {}
-        }
-        match wire::decode(&line) {
-            Ok(Message::Request { id, method, .. }) if method == wire::HELLO => {
-                let result = serde_json::to_value(&hello).map_err(|e| e.to_string());
-                let _ = ctx.write(&Message::Response { id, result });
-            }
-            Ok(Message::Request { id, method, args }) => {
-                let (ctx, handler) = (ctx.clone(), handler.clone());
-                std::thread::spawn(move || {
-                    let result = handler(&ctx, &method, args);
-                    let _ = ctx.write(&Message::Response { id, result });
-                });
-            }
-            Ok(Message::Response { id, result }) => {
-                if let Some(tx) = ctx.pending.lock().unwrap().remove(&id) {
-                    let _ = tx.send(result);
-                }
-            }
-            Ok(Message::Event { .. }) | Err(_) => {}
-        }
+    // The first line of stdin is the secret; EOF after it means Relay is gone.
+    let mut stdin = std::io::stdin().lock();
+    let mut secret = String::new();
+    if stdin.read_line(&mut secret).unwrap_or(0) == 0 || secret.trim().is_empty() {
+        eprintln!("{plugin_id}: start me from Relay (no secret on stdin)");
+        std::process::exit(2);
     }
-}
+    let secret: Arc<str> = secret.trim().into();
+    drop(stdin);
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(0);
+    });
 
-#[cfg(test)]
-fn ctx_for(stream: UnixStream) -> Ctx {
-    Ctx::new(stream)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn emit_writes_an_event_line() {
-        let (a, b) = UnixStream::pair().unwrap();
-        let ctx = ctx_for(a);
-        ctx.emit("echo:said", json!({"x": "say \"hi\""}));
-        let mut line = String::new();
-        BufReader::new(b).read_line(&mut line).unwrap();
-        assert_eq!(
-            wire::decode(&line).unwrap(),
-            Message::Event { event: "echo:said".into(), data: json!({"x": "say \"hi\""}) }
-        );
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap_or_else(|e| {
+        eprintln!("{plugin_id}: {e}");
+        std::process::exit(2)
+    });
+    let value = MetadataValue::try_from(&*secret).unwrap_or_else(|_| {
+        eprintln!("{plugin_id}: the secret isn't ASCII");
+        std::process::exit(2)
+    });
+    let host = {
+        let _rt = rt.enter();
+        HostClient::with_interceptor(channel(&PathBuf::from(&host_socket)), AddSecret(value))
+    };
+    let service = Service {
+        protocol,
+        plugin_id: plugin_id.clone(),
+        version: version.into(),
+        ctx: Arc::new(Ctx { host, rt: rt.handle().clone() }),
+        handler: Arc::new(handler),
+    };
+    let served = rt.block_on(async move {
+        let listener = bind(&PathBuf::from(&socket)).map_err(|e| format!("serving {}: {e}", socket.display()))?;
+        println!("ready");
+        Server::builder()
+            .add_service(PluginServer::with_interceptor(service, CheckSecret(secret)))
+            .serve_with_incoming(UnixListenerStream::new(listener))
+            .await
+            .map_err(|e| e.to_string())
+    });
+    if let Err(e) = served {
+        eprintln!("{plugin_id}: {e}");
+        std::process::exit(1);
     }
-
-    #[test]
-    fn call_core_fails_when_the_host_is_gone() {
-        let (a, b) = UnixStream::pair().unwrap();
-        drop(b);
-        let ctx = ctx_for(a);
-        assert_eq!(ctx.call_core("Vault.Get", vec![]).unwrap_err(), "Relay isn't running");
-    }
+    std::process::exit(0)
 }

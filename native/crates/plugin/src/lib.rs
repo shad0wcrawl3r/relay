@@ -1,13 +1,13 @@
 //! Relay plugins (design/plugins-native.md).
 //!
-//! A plugin is an executable the host starts with one end of a socketpair as
-//! fd 3, speaking JSON lines (`wire`), after a `Plugin.Hello` handshake. Its
-//! manifest (`manifest`) says what it serves, needs and adds to the UI.
+//! A plugin is an executable Relay starts and talks to with gRPC over Unix
+//! socket files (`proto`), after a `Hello` handshake. Its manifest
+//! (`manifest`) says what it serves, uses, exposes and adds to the UI.
 
 pub mod gate;
 pub mod graph;
 pub mod manifest;
 pub mod process;
+pub mod proto;
 pub mod registry;
 pub mod sdk;
-pub mod wire;

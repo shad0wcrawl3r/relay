@@ -1,23 +1,27 @@
 //! A test plugin for tests/host.rs.
 //!
-//! Its id comes from RELAY_PLUGIN_ID. As "test.oldproto" it answers the
-//! handshake with protocol 0, so the host must refuse it.
+//! As "test.oldproto" it answers `Hello` with protocol 0, so Relay must
+//! refuse it.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn main() {
-    let id = std::env::var("RELAY_PLUGIN_ID").unwrap_or_else(|_| "test.echo".into());
-    let protocol = if id == "test.oldproto" { 0 } else { relay_plugin::wire::PROTOCOL };
-    relay_plugin::sdk::serve_with_protocol(protocol, &id, "0.1.0", |ctx, method, args| {
-        let first = args.first().cloned().unwrap_or(Value::Null);
+    let id = std::env::var("RELAY_PLUGIN_ID").unwrap_or_default();
+    let protocol = if id == "test.oldproto" { 0 } else { relay_plugin::proto::PROTOCOL };
+    relay_plugin::sdk::serve_with_protocol(protocol, "0.1.0", |ctx, method, args| {
+        let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
+        let text = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_string();
         match method {
-            "Echo.Say" => Ok(first),
+            "Echo.Say" => Ok(arg(0)),
             "Echo.Exit" => std::process::exit(3),
-            "Echo.Vault" => ctx.call_core("Vault.Get", args),
-            "Echo.Emit" => {
-                ctx.emit("echo:said", first);
-                Ok(Value::Null)
+            "Echo.VaultGet" => {
+                Ok(ctx.vault_get(&text(0))?.map(|v| json!(String::from_utf8_lossy(&v))).unwrap_or(Value::Null))
             }
+            "Echo.VaultPut" => ctx.vault_put(&text(0), text(1).as_bytes()).map(|_| Value::Null),
+            "Echo.Secret" => Ok(ctx.secret_get(&text(0))?.map(Value::from).unwrap_or(Value::Null)),
+            "Echo.Ai" => ctx.ai_complete("Be brief.", &text(0), &[]).map(Value::from),
+            "Echo.Log" => ctx.log(&text(0), &text(1)).map(|_| Value::Null),
+            "Echo.Emit" => ctx.emit(&text(0), arg(1)).map(|_| Value::Null),
             "Echo.Env" => {
                 let mut names: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
                 names.sort();

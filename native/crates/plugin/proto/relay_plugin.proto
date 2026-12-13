@@ -1,0 +1,113 @@
+// The Relay plugin protocol (design/plugins-native.md §1).
+//
+// Relay starts a plugin and calls its Plugin service over a Unix socket
+// file. The plugin calls back into Relay's Host service over a second
+// socket, served for that plugin alone. Every call, both ways, carries the
+// per-launch secret in its `relay-secret` metadata.
+syntax = "proto3";
+
+package relay.plugin.v1;
+
+// Served by the plugin.
+service Plugin {
+  // The first call. A different protocol or plugin ID means Relay refuses
+  // the plugin.
+  rpc Hello(HelloRequest) returns (HelloReply);
+  // Calls a method of a service the plugin serves (`Echo.Say`). The UI
+  // calls plugin services by name, so arguments and result are JSON.
+  // A failure is a gRPC status with the error in its message.
+  rpc Invoke(InvokeRequest) returns (InvokeReply);
+}
+
+message HelloRequest {
+  uint32 protocol = 1;
+  string relay_version = 2;
+  string plugin_id = 3;
+}
+
+message HelloReply {
+  uint32 protocol = 1;
+  string plugin_id = 2;
+  string version = 3;
+}
+
+message InvokeRequest {
+  string method = 1;
+  // A JSON array.
+  string args_json = 2;
+}
+
+message InvokeReply {
+  // Any JSON value.
+  string result_json = 1;
+}
+
+// Served by Relay, to one plugin. Each call needs the manifest permission
+// named beside it; keys are the plugin's own (Relay namespaces them).
+service Host {
+  rpc VaultGet(KeyRequest) returns (BytesReply);        // vault
+  rpc VaultPut(BytesPut) returns (Empty);               // vault
+  rpc VaultDelete(KeyRequest) returns (Empty);          // vault
+  rpc SecretGet(KeyRequest) returns (StringReply);      // secrets
+  rpc SecretSet(StringPut) returns (Empty);             // secrets
+  rpc AiComplete(AiRequest) returns (AiReply);          // ai
+  rpc Log(LogRequest) returns (Empty);                  // logs
+  rpc Notify(NotifyRequest) returns (Empty);            // notify
+  // Sends an event the manifest declares in `emits`. No permission needed.
+  rpc Emit(EventRequest) returns (Empty);
+}
+
+message Empty {}
+
+message KeyRequest {
+  string key = 1;
+}
+
+message BytesReply {
+  bool found = 1;
+  bytes value = 2;
+}
+
+message BytesPut {
+  string key = 1;
+  bytes value = 2;
+}
+
+message StringReply {
+  bool found = 1;
+  string value = 2;
+}
+
+message StringPut {
+  string key = 1;
+  string value = 2;
+}
+
+message AiRequest {
+  string system = 1;
+  string prompt = 2;
+  // Plane projects or modules the prompt's content comes from. Content from
+  // a lockable one only reaches a private provider.
+  repeated string privacy_keys = 3;
+}
+
+message AiReply {
+  string text = 1;
+}
+
+message LogRequest {
+  // debug, info, warn or error.
+  string level = 1;
+  string message = 2;
+}
+
+message NotifyRequest {
+  string title = 1;
+  string body = 2;
+}
+
+message EventRequest {
+  string event = 1;
+  // Any JSON value.
+  string data_json = 2;
+}
