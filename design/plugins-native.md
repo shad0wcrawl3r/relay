@@ -248,8 +248,11 @@ plugin's.
      Planning in Buffer stays in Go with Plane. The native Buffer view
      (`native/src/buffer_view.rs`) has the sign-in, the account and its
      organizations, a composer (queue or draft, to picked channels), and
-     Queue, Drafts, Sent, Failed and Ideas lists with delete. Still to come:
-     scheduling at a set time, editing posts, Promote from the editor and
-     the Timeline.
+     Queue, Drafts, Sent, Failed and Ideas lists with delete. The editor's
+     Promote on LinkedIn (`native/src/promote_view.rs`) is there for
+     published articles: one channel, queue, a typed local time or draft,
+     and Review shows PreviewPromotion's exact text before it goes. Still to
+     come: scheduling at a set time in the Buffer composer, follow-ups and
+     the AI summary in Promote, editing posts, and the Timeline.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

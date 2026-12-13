@@ -6,6 +6,7 @@
 //! brings them. Without relay-core the Plane views show a fixture.
 
 mod buffer_view;
+mod promote_view;
 mod core;
 mod html;
 mod palette;

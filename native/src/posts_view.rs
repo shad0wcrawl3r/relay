@@ -46,6 +46,8 @@ pub enum Dialog {
     /// Edited on Dev.to since the last send: Drift's JSON.
     Drift(Value),
     Delete,
+    /// Promote on LinkedIn (promote_view.rs).
+    Promote,
 }
 
 pub struct OpenPost {
@@ -70,6 +72,9 @@ pub struct PostsView {
     pub busy: bool,
     pub dialog: Option<Dialog>,
     pub image: Entity<TextInput>,
+    pub promote: Option<crate::promote_view::Promote>,
+    pub promo_text: Entity<TextEditor>,
+    pub promo_due: Entity<TextInput>,
     _subs: Vec<Subscription>,
 }
 
@@ -205,6 +210,8 @@ impl Relay {
         }
         let search = cx.new(|cx| TextInput::new("Search posts", cx));
         let image = cx.new(|cx| TextInput::new("architecture diagram", cx));
+        let promo_text = cx.new(|cx| TextEditor::new("What do you want to say about it?", cx));
+        let promo_due = cx.new(|cx| TextInput::new("2026-12-14 09:00", cx));
         let subs = vec![
             cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
                 if let InputEvent::Changed = ev {
@@ -213,6 +220,15 @@ impl Relay {
             }),
             cx.subscribe_in(&image, window, |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Submit => this.insert_image(window, cx),
+                InputEvent::Cancel => this.close_post_dialog(window, cx),
+                InputEvent::Changed => cx.notify(),
+                _ => {}
+            }),
+            cx.subscribe_in(&promo_text, window, |this, _, ev: &EditorEvent, window, cx| match ev {
+                EditorEvent::Changed => cx.notify(),
+                EditorEvent::Cancel => this.close_post_dialog(window, cx),
+            }),
+            cx.subscribe_in(&promo_due, window, |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Cancel => this.close_post_dialog(window, cx),
                 InputEvent::Changed => cx.notify(),
                 _ => {}
@@ -227,6 +243,9 @@ impl Relay {
             busy: false,
             dialog: None,
             image,
+            promote: None,
+            promo_text,
+            promo_due,
             _subs: subs,
         });
         let Some(core) = self.plane.core.clone() else { return };
@@ -261,7 +280,7 @@ impl Relay {
         .detach();
     }
 
-    fn refresh_post_list(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_post_list(&mut self, cx: &mut Context<Self>) {
         let Some(core) = self.plane.core.clone() else { return };
         let list = core.call("PostService.List", vec![]);
         cx.spawn(async move |this, cx| {
@@ -710,6 +729,7 @@ impl Relay {
     pub(crate) fn close_post_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.posts.as_mut() else { return };
         v.dialog = None;
+        v.promote = None;
         if let Some(o) = &v.open {
             o.body.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -1064,6 +1084,12 @@ impl Relay {
                         button("send-post", if busy { "Sending…" } else if published { "Update article" } else { "Update draft" }, false)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_post(false, cx))),
                     )
+                    .when(published && !url.is_empty(), |d| {
+                        let url = url.clone();
+                        d.child(button("promote-post", "Promote on LinkedIn", true).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.open_promote(url.clone(), window, cx)
+                        })))
+                    })
                     .when(!published, |d| {
                         d.child(button("publish-post", "Publish", true).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_post_dialog(Dialog::Publish, window, cx)
@@ -1136,6 +1162,7 @@ impl Relay {
     fn post_dialog(&self, v: &PostsView, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let d = v.dialog.as_ref()?;
         let (title, text, actions): (&str, String, gpui::Div) = match d {
+            Dialog::Promote => return self.promote_dialog(cx),
             Dialog::Publish => (
                 "Publish on Dev.to?",
                 "This makes the article public right away, exactly as it stands on Dev.to. Use Update draft first if you have changes in Relay you want included.".into(),
@@ -1203,6 +1230,10 @@ impl Relay {
     }
 
     fn dialog_frame(&self, title: &str, body: gpui::Div) -> gpui::AnyElement {
+        self.dialog_frame_w(title, 460., body)
+    }
+
+    pub(crate) fn dialog_frame_w(&self, title: &str, width: f32, body: gpui::Div) -> gpui::AnyElement {
         div()
             .absolute()
             .inset_0()
@@ -1213,7 +1244,7 @@ impl Relay {
             .child(
                 div()
                     .id("post-dialog")
-                    .w(px(460.))
+                    .w(px(width))
                     .p(px(20.))
                     .flex()
                     .flex_col()
