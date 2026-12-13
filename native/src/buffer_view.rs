@@ -83,6 +83,13 @@ pub struct BufferView {
     /// The composer sends at a typed time instead of the queue.
     pub schedule: bool,
     pub due: Entity<TextInput>,
+    /// The post being edited in place, its editors, and its time as shown
+    /// when editing began (only a changed time is sent).
+    pub editing: Option<String>,
+    pub edit_text: Entity<TextEditor>,
+    pub edit_due: Entity<TextInput>,
+    pub edit_due_was: String,
+    pub saving_edit: bool,
     /// A post whose Delete was clicked once and awaits the second click.
     pub confirm_delete: Option<String>,
     _subs: Vec<Subscription>,
@@ -138,6 +145,23 @@ pub fn failed_text(rows: &[Value]) -> String {
     if n == 1 { format!("A Buffer post failed.{why}") } else { format!("{n} Buffer posts failed.{why}") }
 }
 
+/// Whether a post can still be edited: not sent, sending or failed.
+pub fn editable(p: &Value) -> bool {
+    matches!(str_of(p, "status"), "scheduled" | "draft" | "needs_approval")
+}
+
+/// A scheduled post's time as the edit field shows it; empty for drafts,
+/// which have no time to change.
+pub fn editable_due(p: &Value) -> String {
+    if str_of(p, "status") == "draft" {
+        return String::new();
+    }
+    str_of(p, "dueAt")
+        .parse::<jiff::Timestamp>()
+        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime(crate::promote_view::DUE_FORMAT).to_string())
+        .unwrap_or_default()
+}
+
 /// Characters as the composer counts them.
 pub fn char_count(text: &str) -> usize {
     text.trim().chars().count()
@@ -150,10 +174,22 @@ impl Relay {
         if self.buffer.is_none() {
             let compose = cx.new(|cx| TextEditor::new("What do you want to share?", cx));
             let due = cx.new(|cx| TextInput::new("2026-12-14 09:00", cx));
+            let edit_text = cx.new(|cx| TextEditor::new("The post's text", cx));
+            let edit_due = cx.new(|cx| TextInput::new("2026-12-14 09:00", cx));
             let subs = vec![
                 cx.subscribe_in(&compose, window, |this, _, ev: &EditorEvent, window, cx| match ev {
                     EditorEvent::Changed => cx.notify(),
                     EditorEvent::Cancel => this.focus.focus(window, cx),
+                }),
+                cx.subscribe_in(&edit_text, window, |this, _, ev: &EditorEvent, _, cx| match ev {
+                    EditorEvent::Changed => cx.notify(),
+                    EditorEvent::Cancel => this.buffer_edit_cancel(cx),
+                }),
+                cx.subscribe_in(&edit_due, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                    InputEvent::Submit => this.buffer_edit_save(cx),
+                    InputEvent::Cancel => this.buffer_edit_cancel(cx),
+                    InputEvent::Changed => cx.notify(),
+                    _ => {}
                 }),
                 cx.subscribe_in(&due, window, |this, _, ev: &InputEvent, window, cx| match ev {
                     InputEvent::Submit => this.buffer_send("schedule", cx),
@@ -179,6 +215,11 @@ impl Relay {
                 sending: false,
                 schedule: false,
                 due,
+                editing: None,
+                edit_text,
+                edit_due,
+                edit_due_was: String::new(),
+                saving_edit: false,
                 confirm_delete: None,
                 _subs: subs,
             });
@@ -482,6 +523,78 @@ impl Relay {
                         this.toast("Deleted from Buffer", false, false, cx);
                     }
                     Err(e) => this.toast(format!("Couldn't delete the post: {e:#}"), true, false, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens a post for editing in place.
+    fn buffer_edit(&mut self, post: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.buffer.as_mut() else { return };
+        if v.saving_edit {
+            return;
+        }
+        let due = editable_due(post);
+        v.editing = Some(str_of(post, "id").to_string());
+        v.edit_due_was = due.clone();
+        let text = str_of(post, "text").to_string();
+        v.edit_text.update(cx, |e, cx| e.set_text(text, cx));
+        v.edit_due.update(cx, |i, cx| i.set_text(due, cx));
+        let editor = v.edit_text.clone();
+        editor.update(cx, |e, cx| e.focus(window, cx));
+        cx.notify();
+    }
+
+    fn buffer_edit_cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.buffer.as_mut().filter(|v| !v.saving_edit) {
+            v.editing = None;
+            cx.notify();
+        }
+    }
+
+    /// Saves the edit: the text, and the time only if it was changed.
+    fn buffer_edit_save(&mut self, cx: &mut Context<Self>) {
+        let (Some(core), Some(v)) = (self.plane.core.clone(), self.buffer.as_mut()) else { return };
+        let Some(id) = v.editing.clone().filter(|_| !v.saving_edit) else { return };
+        let text = v.edit_text.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            self.toast("The post is empty", true, false, cx);
+            return;
+        }
+        let typed = v.edit_due.read(cx).text().trim().to_string();
+        let mut args = json!({"id": id, "text": text});
+        if !v.edit_due_was.is_empty() && typed != v.edit_due_was {
+            match parse_due(&typed, &jiff::tz::TimeZone::system(), jiff::Timestamp::now()) {
+                Ok(at) => args["dueAt"] = json!(at.to_string()),
+                Err(e) => {
+                    self.toast(e, true, false, cx);
+                    return;
+                }
+            }
+        }
+        v.saving_edit = true;
+        let call = core.call("BufferService.EditPost", vec![args]);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            this.update(cx, |this, cx| {
+                let Some(v) = this.buffer.as_mut() else { return };
+                v.saving_edit = false;
+                match res {
+                    Ok(p) => {
+                        v.editing = None;
+                        if let Some(rows) = v.list.as_mut().and_then(|l| l["posts"].as_array_mut()) {
+                            rows.iter_mut().filter(|r| str_of(r, "id") == id).for_each(|r| *r = p.clone());
+                        }
+                        if let Some(t) = this.timeline.as_mut() {
+                            t.buffer = None;
+                        }
+                        this.toast("Saved in Buffer", false, false, cx);
+                    }
+                    Err(e) => this.toast(format!("Couldn't save the post: {e:#}"), true, false, cx),
                 }
                 cx.notify();
             })
@@ -877,6 +990,10 @@ impl Relay {
                     let link = str_of(p, "externalLink").to_string();
                     let err = str_of(p, "error").to_string();
                     let del_id = id.clone();
+                    let editing = v.editing.as_deref() == Some(id.as_str());
+                    let can_edit = editable(p) && !editing;
+                    let post = p.clone();
+                    let has_due = !editable_due(p).is_empty();
                     card(format!("bpost-{id}"))
                         .child(
                             div()
@@ -898,6 +1015,17 @@ impl Relay {
                                             .on_click(move |_, _, cx| cx.open_url(&link)),
                                     )
                                 })
+                                .when(can_edit, |d| {
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("edit-{id}")))
+                                            .text_color(rgb(t::TEXT_MUTED))
+                                            .cursor_pointer()
+                                            .hover(|d| d.text_color(rgb(t::TEXT_STRONG)))
+                                            .child("Edit")
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.buffer_edit(&post, window, cx))),
+                                    )
+                                })
                                 .when(can_delete && str_of(p, "status") != "sent", |d| {
                                     d.child(
                                         div()
@@ -910,7 +1038,26 @@ impl Relay {
                                     )
                                 }),
                         )
-                        .child(div().text_size(px(13.)).text_color(rgb(t::TEXT)).child(str_of(p, "text").to_string()))
+                        .when(!editing, |d| d.child(div().text_size(px(13.)).text_color(rgb(t::TEXT)).child(str_of(p, "text").to_string())))
+                        .when(editing, |d| {
+                            d.child(div().h(px(120.)).rounded(px(t::R_BUTTON)).border_1().border_color(rgb(t::BORDER)).bg(rgb(t::BG)).child(v.edit_text.clone()))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .when(has_due, |d| {
+                                            d.child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("Goes out"))
+                                                .child(div().w(px(160.)).px(px(10.)).py(px(5.)).rounded(px(t::R_BUTTON)).border_1().border_color(rgb(t::BORDER)).bg(rgb(t::BG)).child(v.edit_due.clone()))
+                                        })
+                                        .child(div().flex_1())
+                                        .child(button("edit-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buffer_edit_cancel(cx))))
+                                        .child(
+                                            button("edit-save", if v.saving_edit { "Saving…" } else { "Save" }, true)
+                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buffer_edit_save(cx))),
+                                        ),
+                                )
+                        })
                         .when(!err.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(rgb(t::DANGER)).child(err)))
                         .into_any_element()
                 })
@@ -934,6 +1081,17 @@ fn centered(child: impl IntoElement) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_can_be_edited() {
+        assert!(editable(&json!({"status": "scheduled"})));
+        assert!(editable(&json!({"status": "draft"})));
+        assert!(!editable(&json!({"status": "sent"})));
+        assert!(!editable(&json!({"status": "error"})));
+        assert_eq!(editable_due(&json!({"status": "draft", "dueAt": "2026-12-14T09:00:00Z"})), "");
+        assert_eq!(editable_due(&json!({"status": "scheduled", "dueAt": "bad"})), "");
+        assert_eq!(editable_due(&json!({"status": "scheduled", "dueAt": "2026-12-14T09:00:00Z"})).len(), 16);
+    }
 
     #[test]
     fn failed_posts_toast() {

@@ -252,7 +252,8 @@ plugin's.
      Promote on LinkedIn (`native/src/promote_view.rs`) is there for
      published articles: one channel, queue, a typed local time or draft,
      and Review shows PreviewPromotion's exact text before it goes. Still to
-     come: follow-ups and the AI summary in Promote, and editing posts.
+     come: follow-ups and the AI summary in Promote. Queued, awaiting and
+     draft posts edit in place (text, and the time if it's changed).
      The composer schedules at a typed local time too, and the Buffer
      plugin's `buffer:failed` (IDs, channel, Buffer's error) becomes a kept
      toast that opens the Failed tab; `buffer:changed` refreshes the page.
