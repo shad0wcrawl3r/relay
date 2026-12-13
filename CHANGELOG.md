@@ -9,6 +9,8 @@ that heading to the new version.
 
 ## Unreleased
 
+- Two copies of Relay signed in to Plane no longer knock each other's sign-in out.
+
 ## 0.1.4 — 2026-11-13
 
 - Buffer: Relay signs in with its new Buffer app; the old one was removed. If Buffer was connected, connect it again.
