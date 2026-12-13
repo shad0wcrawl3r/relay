@@ -115,10 +115,19 @@ impl Core {
 
     /// Calls `Service.Method` with JSON arguments.
     pub fn call(&self, method: &str, args: Vec<Value>) -> impl Future<Output = Result<Value>> + use<> {
-        // A method a running plugin serves goes to it, not relay-core.
-        let plugin = crate::plugins::serving_plugin(method).and_then(|id| crate::plugin_host::running(&id));
-        let to_plugin = plugin.map(|p| p.call(method, args.clone()));
-        // A method whose plugin is off (or not running yet) never reaches relay-core.
+        // A method a plugin serves goes to it, not relay-core; one still
+        // starting is waited for (Posts opening at launch).
+        let to_plugin = crate::plugins::serving_plugin(method).map(|id| {
+            let (method, args) = (method.to_string(), args.clone());
+            async move {
+                let p = match crate::plugin_host::running(&id) {
+                    Some(p) => p,
+                    None => wait_for_plugin(id.clone()).await.ok_or_else(|| format!("the {id} plugin isn't running"))?,
+                };
+                p.call(&method, args).await
+            }
+        });
+        // A method whose plugin is off never reaches relay-core.
         let allowed = if to_plugin.is_some() { Ok(()) } else { crate::plugins::check_core_call(method) };
         let (tx, rx) = async_channel::bounded(1);
         let mut sent = Ok(());
@@ -155,6 +164,28 @@ impl Core {
             serde_json::from_value(v).with_context(|| format!("{method}: unexpected reply"))
         }
     }
+}
+
+/// How long a call waits for its plugin to start.
+const PLUGIN_START_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The plugin once it's running, or None if it doesn't start in time.
+fn wait_for_plugin(id: String) -> impl Future<Output = Option<std::sync::Arc<relay_plugin::process::Plugin>>> {
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let until = std::time::Instant::now() + PLUGIN_START_WAIT;
+        let found = loop {
+            if let Some(p) = crate::plugin_host::running(&id) {
+                break Some(p);
+            }
+            if std::time::Instant::now() > until {
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let _ = tx.try_send(found);
+    });
+    async move { rx.recv().await.ok().flatten() }
 }
 
 impl Drop for Core {

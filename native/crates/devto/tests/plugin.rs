@@ -47,10 +47,8 @@ impl Core for FakeCore {
 }
 
 fn manifest() -> Manifest {
-    let mut m = Manifest::parse(include_str!("../../../plugins/relay.devto/manifest.json")).unwrap();
-    // As it will ship: its own process instead of relay-core.
-    m.legacy_core = false;
-    m.exec = Some("relay-devto".into());
+    let m = Manifest::parse(include_str!("../../../plugins/relay.devto/manifest.json")).unwrap();
+    assert_eq!(m.exec.as_deref(), Some("relay-devto"));
     m
 }
 

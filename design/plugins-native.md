@@ -188,9 +188,9 @@ plugin's.
    Posts editor:
    - **A plugin process**, `relay-devto` (`native/crates/devto`), serving
      PostService with the same method names and JSON as Go, so the UI's
-     calls don't change. The manifest stays `legacy_core`
-     until the plugin, the editor and the Go callbacks are all done, then
-     it switches to `exec` in one change.
+     calls don't change. Switched from `legacy_core` to `exec` on
+     2026-12-13, once the grants, the Go callbacks and the editor were in.
+     A UI call made while it's still starting waits for it (up to 15 s).
    - **Shared data while the Wails app exists:** built-in plugins may
      declare `grants`, refused for any other plugin: `posts_dir` (the app
      sets `RELAY_POSTS_DIR` to the posts folder) and `secret:<name>` (read

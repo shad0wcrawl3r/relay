@@ -4,7 +4,8 @@
   "publisher": "Relay",
   "version": "0.1.0",
   "min_relay": "0.0.0",
-  "legacy_core": true,
+  "exec": "relay-devto",
+  "legacy_core": false,
   "services": [
     "PostService"
   ],

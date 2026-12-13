@@ -36,7 +36,7 @@ fn routes() {
     let r = all();
     let legacy = |id: &str| Route::LegacyCore(id.into());
     assert_eq!(r.route("PlaneService.Snapshot"), legacy("relay.plane"));
-    assert_eq!(r.route("PostService.List"), legacy("relay.devto"));
+    assert_eq!(r.route("PostService.List"), Route::Plugin("relay.devto".into()));
     assert_eq!(r.route("ShipLogService.Draft"), legacy("relay.plane"));
     assert_eq!(r.route("BufferService.Overview"), legacy("relay.buffer"));
     assert_eq!(r.route("SettingsService.Get"), Route::Core);
