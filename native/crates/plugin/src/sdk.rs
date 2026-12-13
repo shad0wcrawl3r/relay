@@ -87,6 +87,20 @@ impl Ctx {
         self.run(|mut h| async move { h.notify(req).await }).map(drop)
     }
 
+    /// Calls a method of a capability the manifest `requires`, served by
+    /// whichever plugin the user linked to it.
+    pub fn call(&self, capability: &str, method: &str, args: Vec<Value>) -> Result<Value, String> {
+        let req = proto::CapabilityCall { capability: capability.into(), method: method.into(), args_json: Value::Array(args).to_string() };
+        let r = self.run(|mut h| async move { h.call(req).await })?;
+        serde_json::from_str(&r.result_json).map_err(|e| format!("{capability}.{method}: bad reply: {e}"))
+    }
+
+    /// Opens an https link in the browser (needs `network`).
+    pub fn open_url(&self, url: &str) -> Result<(), String> {
+        let req = proto::UrlRequest { url: url.into() };
+        self.run(|mut h| async move { h.open_url(req).await }).map(drop)
+    }
+
     /// Sends an event. The manifest must declare it in `emits`.
     pub fn emit(&self, event: &str, data: Value) -> Result<(), String> {
         let req = proto::EventRequest { event: event.into(), data_json: data.to_string() };

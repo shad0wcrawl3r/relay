@@ -23,6 +23,7 @@ fn manifest(id: &str, perms: &[&str]) -> Manifest {
         &json!({
             "id": id, "name": "Echo", "publisher": "Relay", "version": "0.1.0", "min_relay": "0.0.0",
             "exec": "echo", "services": ["Echo"], "permissions": perms, "emits": ["echo:said"],
+            "requires": [{"capability": "articles", "optional": true}],
         })
         .to_string(),
     )
@@ -74,6 +75,14 @@ impl Core for FakeCore {
     }
     fn notify(&self, plugin_id: &str, title: &str, _: &str) -> Result<(), String> {
         self.record(format!("notify {plugin_id} {title}"));
+        Ok(())
+    }
+    fn call_capability(&self, plugin_id: &str, capability: &str, method: &str, args: Vec<Value>) -> Result<Value, String> {
+        self.record(format!("call {plugin_id} {capability}.{method}"));
+        Ok(json!({"got": args}))
+    }
+    fn open_url(&self, plugin_id: &str, url: &str) -> Result<(), String> {
+        self.record(format!("open {plugin_id} {url}"));
         Ok(())
     }
 }
@@ -229,6 +238,24 @@ fn core_calls_pass_the_gate() {
     let (p, _events) = f.start("test.echo", &[]).unwrap();
     let err = p.call_blocking("Echo.VaultGet", vec![json!("k")]).unwrap_err();
     assert_eq!(err, "test.echo lacks the vault permission for Vault.Get");
+}
+
+/// A plugin reaches another only through a capability it requires.
+#[test]
+fn capability_calls_need_the_requirement() {
+    let f = Fixture::new("cap");
+    let (p, _events) = f.start("test.echo", &["network"]).unwrap();
+    assert_eq!(p.call_blocking("Echo.Cap", vec![json!("articles"), json!("PublishedURL"), json!("p1")]), Ok(json!({"got": ["p1"]})));
+    let err = p.call_blocking("Echo.Cap", vec![json!("plane-items"), json!("List"), json!(null)]).unwrap_err();
+    assert_eq!(err, "test.echo doesn't require the \"plane-items\" capability");
+    let err = p.call_blocking("Echo.Cap", vec![json!("articles"), json!("../Get"), json!(null)]).unwrap_err();
+    assert_eq!(err, "bad method \"../Get\"");
+    assert_eq!(p.call_blocking("Echo.Open", vec![json!("https://buffer.com/oauth")]), Ok(Value::Null));
+    assert!(p.call_blocking("Echo.Open", vec![json!("file:///etc/passwd")]).unwrap_err().contains("only https"));
+    assert_eq!(f.core.calls(), ["call test.echo articles.PublishedURL", "open test.echo https://buffer.com/oauth"]);
+
+    let (p, _events) = f.start("test.echo", &[]).unwrap();
+    assert_eq!(p.call_blocking("Echo.Open", vec![json!("https://x.dev")]).unwrap_err(), "test.echo lacks the network permission for Net.OpenUrl");
 }
 
 /// Only events the manifest declares get through, so the flow graph holds.

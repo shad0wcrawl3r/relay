@@ -5,12 +5,13 @@
 
 use crate::manifest::{Manifest, Permission};
 
-const PREFIXES: [(&str, Permission); 6] = [
+const PREFIXES: [(&str, Permission); 7] = [
     ("Vault.", Permission::Vault),
     ("Secrets.", Permission::Secrets),
     ("Ai.", Permission::Ai),
     ("Log.", Permission::Logs),
     ("Notify.", Permission::Notify),
+    ("Net.", Permission::Network),
     ("Locked.", Permission::LockedData),
 ];
 
@@ -30,6 +31,19 @@ pub fn check(m: &Manifest, method: &str) -> Result<(), String> {
     };
     if !m.permissions.contains(&p) {
         return Err(format!("{} lacks the {} permission for {method}", m.id, p.as_str()));
+    }
+    Ok(())
+}
+
+/// Whether a plugin may call `<capability>.<method>`: only through a
+/// capability it requires, and only a plain method name.
+pub fn capability_call(m: &Manifest, capability: &str, method: &str) -> Result<(), String> {
+    if !m.requires.iter().any(|r| r.capability == capability) {
+        return Err(format!("{} doesn't require the {capability:?} capability", m.id));
+    }
+    let plain = method.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && method.chars().all(|c| c.is_ascii_alphanumeric());
+    if !plain || method.len() > 64 {
+        return Err(format!("bad method {method:?}"));
     }
     Ok(())
 }

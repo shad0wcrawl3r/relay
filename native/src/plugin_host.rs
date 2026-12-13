@@ -119,6 +119,29 @@ impl process::Core for Bridge {
         let note = Note { plugin: plugin_id.to_string(), title: title.to_string(), body: body.to_string() };
         self.notes.try_send(note).map_err(|_| "Relay is closing".to_string())
     }
+
+    fn call_capability(&self, plugin_id: &str, capability: &str, method: &str, args: Vec<Value>) -> Result<Value, String> {
+        let provider = {
+            let reg = plugins::registry();
+            let p = reg.supplier(plugin_id, capability).ok_or_else(|| format!("no plugin that's on provides {capability}"))?;
+            if p.manifest.legacy_core {
+                return Err(format!("{} can't serve {capability} to other plugins until it's ported", p.manifest.name));
+            }
+            p.manifest.id.clone()
+        };
+        let p = running(&provider).ok_or_else(|| format!("the {provider} plugin isn't running"))?;
+        p.call_blocking(&format!("{capability}.{method}"), args)
+    }
+
+    fn open_url(&self, _plugin_id: &str, url: &str) -> Result<(), String> {
+        // The gate allowed only https links.
+        #[cfg(target_os = "macos")]
+        let opener = "open";
+        #[cfg(not(target_os = "macos"))]
+        let opener = "xdg-open";
+        std::process::Command::new(opener).arg(url).status().map_err(|e| format!("couldn't open the browser: {e}"))?;
+        Ok(())
+    }
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

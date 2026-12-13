@@ -46,6 +46,8 @@ fn main() {
         }
         match method.split_once('.') {
             Some(("PostService", m)) => posts.handle(m, &args),
+            // The articles capability, for plugins that require it (Buffer).
+            Some(("articles", m)) if relay_devto::ARTICLES.contains(&m) => posts.handle(m, &args),
             // Settings: nothing to set yet. Events: none listened to.
             Some(("Relay", _)) => Ok(serde_json::Value::Null),
             _ => Err(format!("relay-devto doesn't serve {method}")),

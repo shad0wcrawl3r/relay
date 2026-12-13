@@ -96,6 +96,8 @@ Decided by Ashwin on 2026-12-13. This answers open question 1 in `gpui-migration
   - `Log.` → `logs`
   - `Notify.` → `notify`
   - `Locked.` → `locked_data`
+  - `Net.` (opening a link) → `network`
+  - calls through a capability → the plugin `requires` it (§5b)
 - **Any other method is refused.**
 - **Vault and secret keys are namespaced** as `plugin/<id>/<key>`, so no
   plugin can name another's (PS-7, PS-8).
@@ -113,6 +115,23 @@ Decided by Ashwin on 2026-12-13. This answers open question 1 in `gpui-migration
 - **Methods the core keeps are never routed through a plugin:**
   `SettingsService`, `PrefsService`, `LogService`, `AIService`,
   `GuideService`, `UpdateService`, `Core`.
+
+## 5b. Calling another plugin
+
+Decided 2026-12-13, for the Buffer port: a plugin calls another only
+through a capability it `requires` (`Ctx::call(capability, method, args)`,
+the Host `Call` RPC). Relay sends it as `<capability>.<method>` to the
+plugin linked to that input in the flow editor, so a call follows a drawn
+edge. The method must be a plain name. A provider still served by
+relay-core (`legacy_core`) can't answer yet.
+
+Each capability's methods are fixed by its provider:
+- `articles` (relay.devto): `List`, `Get`, `PublishedURL`, `PromotionURL`,
+  `RecordPromotion`, `Article`, `ArticleBody`, with PostService's JSON.
+  Sending, publishing and deleting aren't in it: they stay the user's.
+
+Plugins with `network` may also open an https link in the browser
+(`Ctx::open_url`, for a sign-in page).
 
 ## 5a. The flow graph
 

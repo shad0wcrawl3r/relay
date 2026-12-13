@@ -80,6 +80,17 @@ pub trait Core: Send + Sync + 'static {
     /// Goes to the in-memory logs at the plugin's level (PS-10).
     fn log(&self, plugin_id: &str, level: &str, message: &str);
     fn notify(&self, plugin_id: &str, title: &str, body: &str) -> Result<(), String>;
+    /// Calls `<capability>.<method>` on the plugin linked to `plugin_id`'s
+    /// requirement. The gate has checked the plugin requires it.
+    fn call_capability(&self, plugin_id: &str, capability: &str, method: &str, args: Vec<Value>) -> Result<Value, String> {
+        let _ = (plugin_id, args);
+        Err(format!("{capability}.{method}: no plugin provides {capability}"))
+    }
+    /// Opens an https link in the browser.
+    fn open_url(&self, plugin_id: &str, url: &str) -> Result<(), String> {
+        let _ = (plugin_id, url);
+        Err("Relay can't open links for plugins here".to_string())
+    }
 }
 
 /// A plugin's events: (name, data).
@@ -546,6 +557,27 @@ impl Host for HostService {
         let req = req.into_inner();
         let id = self.manifest.id.clone();
         self.core(move |c| c.notify(&id, &req.title, &req.body)).await?;
+        Ok(Response::new(proto::Empty {}))
+    }
+
+    async fn call(&self, req: Request<proto::CapabilityCall>) -> Result<Response<proto::InvokeReply>, Status> {
+        let req = req.into_inner();
+        gate::capability_call(&self.manifest, &req.capability, &req.method).map_err(Status::permission_denied)?;
+        let args: Vec<Value> = serde_json::from_str(&req.args_json)
+            .map_err(|e| Status::invalid_argument(format!("{}.{}: args must be a JSON array: {e}", req.capability, req.method)))?;
+        let id = self.manifest.id.clone();
+        let v = self.core(move |c| c.call_capability(&id, &req.capability, &req.method, args)).await?;
+        Ok(Response::new(proto::InvokeReply { result_json: v.to_string() }))
+    }
+
+    async fn open_url(&self, req: Request<proto::UrlRequest>) -> Result<Response<proto::Empty>, Status> {
+        self.allow("Net.OpenUrl")?;
+        let url = req.into_inner().url;
+        if !url.starts_with("https://") || url.len() > 4096 || url.chars().any(char::is_control) {
+            return Err(Status::invalid_argument("only https links can be opened"));
+        }
+        let id = self.manifest.id.clone();
+        self.core(move |c| c.open_url(&id, &url)).await?;
         Ok(Response::new(proto::Empty {}))
     }
 

@@ -21,6 +21,8 @@ fn main() {
             "Echo.Secret" => Ok(ctx.secret_get(&text(0))?.map(Value::from).unwrap_or(Value::Null)),
             "Echo.Ai" => ctx.ai_complete("Be brief.", &text(0), &[]).map(Value::from),
             "Echo.Log" => ctx.log(&text(0), &text(1)).map(|_| Value::Null),
+            "Echo.Cap" => ctx.call(&text(0), &text(1), vec![arg(2)]),
+            "Echo.Open" => ctx.open_url(&text(0)).map(|_| Value::Null),
             "Echo.Emit" => ctx.emit(&text(0), arg(1)).map(|_| Value::Null),
             "Echo.Env" => {
                 let mut names: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).collect();

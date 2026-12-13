@@ -55,6 +55,11 @@ service Host {
   rpc Notify(NotifyRequest) returns (Empty);            // notify
   // Sends an event the manifest declares in `emits`. No permission needed.
   rpc Emit(EventRequest) returns (Empty);
+  // A method of a capability the plugin requires, served by the plugin
+  // linked to that input (as "<capability>.<method>").
+  rpc Call(CapabilityCall) returns (InvokeReply);       // requires
+  // Opens an https link in the browser (a sign-in page).
+  rpc OpenUrl(UrlRequest) returns (Empty);              // network
 }
 
 message Empty {}
@@ -104,6 +109,17 @@ message LogRequest {
 message NotifyRequest {
   string title = 1;
   string body = 2;
+}
+
+message CapabilityCall {
+  string capability = 1;
+  string method = 2;
+  // A JSON array.
+  string args_json = 3;
+}
+
+message UrlRequest {
+  string url = 1;
 }
 
 message EventRequest {

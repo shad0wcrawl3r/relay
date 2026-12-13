@@ -88,6 +88,10 @@ fn runs_as_a_plugin_with_its_grants() {
     let logs = core.logs.lock().unwrap().join("\n");
     assert!(logs.contains(&id) && !logs.contains("Hello from the plugin"), "{logs}");
     assert!(plugin.call_blocking("Nope.Method", vec![]).is_err());
+
+    // Through the articles capability other plugins can read, not send.
+    assert_eq!(plugin.call_blocking("articles.Get", vec![json!(id)]).unwrap()["devtoId"], dev);
+    assert!(plugin.call_blocking("articles.Send", vec![json!(id), json!(false)]).unwrap_err().contains("doesn't serve"));
     drop(plugin);
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -6,3 +6,8 @@ pub mod drift;
 pub mod forem;
 pub mod posts;
 pub mod service;
+
+/// The `articles` capability: the PostService methods other plugins may
+/// call through it (design/plugins-native.md §5b). Sending, publishing and
+/// deleting stay with the user, in the editor.
+pub const ARTICLES: &[&str] = &["List", "Get", "PublishedURL", "PromotionURL", "RecordPromotion", "Article", "ArticleBody"];
