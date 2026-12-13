@@ -1,0 +1,48 @@
+{
+  "id": "relay.terminal",
+  "name": "Terminal",
+  "publisher": "Relay",
+  "version": "0.1.0",
+  "min_relay": "0.0.0",
+  "permissions": [
+    "logs"
+  ],
+  "contributes": {
+    "views": [
+      {
+        "id": "terminal",
+        "title": "Terminal"
+      }
+    ],
+    "sidebar": [
+      {
+        "id": "terminal",
+        "title": "Terminal",
+        "icon": "terminal",
+        "section": "run",
+        "view": "terminal",
+        "order": 0
+      }
+    ],
+    "commands": [
+      {
+        "id": "terminal",
+        "title": "Terminal",
+        "keys": "T",
+        "view": "terminal"
+      },
+      {
+        "id": "new-session",
+        "title": "New session",
+        "keys": "⌘ N",
+        "action": "new-session"
+      },
+      {
+        "id": "new-tab",
+        "title": "New tab",
+        "keys": "⌘ T",
+        "action": "new-tab"
+      }
+    ]
+  }
+}

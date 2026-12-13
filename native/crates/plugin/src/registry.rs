@@ -1,1 +1,336 @@
-//! See design/plugins-native.md.
+//! The registry of loaded plugins (design/plugins-native.md §2, §5).
+//!
+//! It loads manifests, resolves capabilities, routes methods to whoever
+//! serves them, and merges the plugins' UI contributions.
+
+use std::path::{Path, PathBuf};
+
+use crate::manifest::{Command, Manifest, SidebarEntry};
+
+/// Services the core keeps; no plugin may claim them.
+pub const CORE_SERVICES: [&str; 7] = [
+    "SettingsService",
+    "PrefsService",
+    "LogService",
+    "AIService",
+    "GuideService",
+    "UpdateService",
+    "Core",
+];
+
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub manifest: Manifest,
+    /// The folder the manifest came from; None for built-ins.
+    pub dir: Option<PathBuf>,
+    pub builtin: bool,
+    /// Why the plugin is off, if it is.
+    pub disabled: Option<String>,
+}
+
+impl Loaded {
+    fn enabled(&self) -> bool {
+        self.disabled.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Route {
+    /// A method the core serves itself.
+    Core,
+    /// Served by relay-core on behalf of this built-in plugin.
+    LegacyCore(String),
+    /// Served by this plugin's own process.
+    Plugin(String),
+    /// Its plugin is off.
+    Disabled { id: String, reason: String },
+    /// Nobody serves it.
+    Unknown,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Registry {
+    plugins: Vec<Loaded>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a plugin after validating its manifest.
+    pub fn add(&mut self, manifest: Manifest, dir: Option<PathBuf>, builtin: bool, relay_version: &str) -> Result<(), String> {
+        manifest.validate(builtin, relay_version)?;
+        let id = &manifest.id;
+        if self.get(id).is_some() {
+            return Err(format!("{id} is already loaded"));
+        }
+        for s in &manifest.services {
+            if CORE_SERVICES.contains(&s.as_str()) {
+                return Err(format!("{id} can't serve {s}, the core does"));
+            }
+            if let Some(other) = self.plugins.iter().find(|p| p.manifest.services.contains(s)) {
+                return Err(format!("{s} is already served by {}", other.manifest.id));
+            }
+        }
+        self.plugins.push(Loaded { manifest, dir, builtin, disabled: None });
+        Ok(())
+    }
+
+    /// Parses a manifest and adds it, with no folder.
+    pub fn add_json(&mut self, json: &str, builtin: bool, relay_version: &str) -> Result<(), String> {
+        self.add(Manifest::parse(json)?, None, builtin, relay_version)
+    }
+
+    /// Loads every subfolder of `dir` that holds a manifest.json.
+    /// Returns the errors, each prefixed with its folder's name.
+    pub fn load_dir(&mut self, dir: &Path, relay_version: &str) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut folders: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.join("manifest.json").is_file())
+            .collect();
+        folders.sort();
+        let mut errors = Vec::new();
+        for folder in folders {
+            let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let result = std::fs::read_to_string(folder.join("manifest.json"))
+                .map_err(|e| e.to_string())
+                .and_then(|json| Manifest::parse(&json))
+                .and_then(|m| self.add(m, Some(folder.clone()), false, relay_version));
+            if let Err(e) = result {
+                errors.push(format!("{name}: {e}"));
+            }
+        }
+        errors
+    }
+
+    /// Turns off every plugin whose required capabilities no other enabled plugin provides.
+    pub fn resolve(&mut self) {
+        for p in &mut self.plugins {
+            p.disabled = None;
+        }
+        loop {
+            let mut changed = false;
+            for i in 0..self.plugins.len() {
+                if !self.plugins[i].enabled() {
+                    continue;
+                }
+                let missing = self.plugins[i].manifest.requires.iter().filter(|r| !r.optional).find(|r| {
+                    !self.plugins.iter().enumerate().any(|(j, other)| {
+                        j != i && other.enabled() && other.manifest.provides.contains(&r.capability)
+                    })
+                });
+                if let Some(r) = missing {
+                    self.plugins[i].disabled = Some(format!("needs {}, which no plugin provides", r.capability));
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    pub fn plugins(&self) -> &[Loaded] {
+        &self.plugins
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Loaded> {
+        self.plugins.iter().find(|p| p.manifest.id == id)
+    }
+
+    /// The first enabled plugin that provides this capability.
+    pub fn provider(&self, capability: &str) -> Option<&Loaded> {
+        self.plugins.iter().find(|p| p.enabled() && p.manifest.provides.iter().any(|c| c == capability))
+    }
+
+    /// Who serves a method, by its service name.
+    pub fn route(&self, method: &str) -> Route {
+        let Some((service, _)) = method.split_once('.') else {
+            return Route::Unknown;
+        };
+        if CORE_SERVICES.contains(&service) {
+            return Route::Core;
+        }
+        let Some(p) = self.plugins.iter().find(|p| p.manifest.services.iter().any(|s| s == service)) else {
+            return Route::Unknown;
+        };
+        let id = p.manifest.id.clone();
+        match &p.disabled {
+            Some(reason) => Route::Disabled { id, reason: reason.clone() },
+            None if p.manifest.legacy_core => Route::LegacyCore(id),
+            None => Route::Plugin(id),
+        }
+    }
+
+    /// Sidebar entries of enabled plugins, by section and then order.
+    pub fn sidebar(&self) -> Vec<SidebarEntry> {
+        let mut out: Vec<SidebarEntry> = self
+            .plugins
+            .iter()
+            .filter(|p| p.enabled())
+            .flat_map(|p| p.manifest.contributes.sidebar.iter().cloned())
+            .collect();
+        out.sort_by_key(|e| (e.section, e.order));
+        out
+    }
+
+    /// Commands of enabled plugins, in load order.
+    pub fn commands(&self) -> Vec<Command> {
+        self.plugins
+            .iter()
+            .filter(|p| p.enabled())
+            .flat_map(|p| p.manifest.contributes.commands.iter().cloned())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const V: &str = "0.1.0";
+
+    fn manifest(id: &str, extra: &str) -> Manifest {
+        let sep = if extra.is_empty() { "" } else { "," };
+        Manifest::parse(&format!(
+            r#"{{"id":"{id}","name":"N","publisher":"P","version":"0.1.0","min_relay":"0.0.0"{sep}{extra}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn add(r: &mut Registry, id: &str, extra: &str) -> Result<(), String> {
+        r.add(manifest(id, extra), None, true, V)
+    }
+
+    #[test]
+    fn duplicate_id_refused() {
+        let mut r = Registry::new();
+        add(&mut r, "a.one", "").unwrap();
+        assert_eq!(add(&mut r, "a.one", "").unwrap_err(), "a.one is already loaded");
+    }
+
+    #[test]
+    fn core_service_refused() {
+        let mut r = Registry::new();
+        let err = add(&mut r, "a.one", r#""exec":"x","services":["SettingsService"]"#).unwrap_err();
+        assert_eq!(err, "a.one can't serve SettingsService, the core does");
+    }
+
+    #[test]
+    fn service_claimed_twice_refused() {
+        let mut r = Registry::new();
+        add(&mut r, "a.one", r#""exec":"x","services":["Echo"]"#).unwrap();
+        let err = add(&mut r, "a.two", r#""exec":"x","services":["Echo"]"#).unwrap_err();
+        assert_eq!(err, "Echo is already served by a.one");
+    }
+
+    #[test]
+    fn validation_runs() {
+        let mut r = Registry::new();
+        let err = r.add(manifest("a.one", r#""legacy_core":true"#), None, false, V).unwrap_err();
+        assert_eq!(err, "only built-in plugins can be legacy_core");
+    }
+
+    #[test]
+    fn routes() {
+        let mut r = Registry::new();
+        add(&mut r, "relay.plane", r#""legacy_core":true,"services":["PlaneService"]"#).unwrap();
+        add(&mut r, "test.echo", r#""exec":"echo","services":["Echo"]"#).unwrap();
+        assert_eq!(r.route("SettingsService.Get"), Route::Core);
+        assert_eq!(r.route("PlaneService.Snapshot"), Route::LegacyCore("relay.plane".into()));
+        assert_eq!(r.route("Echo.Say"), Route::Plugin("test.echo".into()));
+        assert_eq!(r.route("Nope.X"), Route::Unknown);
+        assert_eq!(r.route("NoDot"), Route::Unknown);
+    }
+
+    #[test]
+    fn missing_requirement_disables() {
+        let mut r = Registry::new();
+        add(&mut r, "a.b", r#""exec":"x","services":["Bee"],"requires":[{"capability":"articles"}]"#).unwrap();
+        r.resolve();
+        let reason = "needs articles, which no plugin provides".to_string();
+        assert_eq!(r.get("a.b").unwrap().disabled, Some(reason.clone()));
+        assert_eq!(r.route("Bee.Go"), Route::Disabled { id: "a.b".into(), reason });
+
+        add(&mut r, "a.a", r#""provides":["articles"]"#).unwrap();
+        r.resolve();
+        assert_eq!(r.get("a.b").unwrap().disabled, None);
+        assert_eq!(r.route("Bee.Go"), Route::Plugin("a.b".into()));
+        assert_eq!(r.provider("articles").unwrap().manifest.id, "a.a");
+    }
+
+    #[test]
+    fn disabling_chains() {
+        let mut r = Registry::new();
+        add(&mut r, "a.c", r#""requires":[{"capability":"bees"}]"#).unwrap();
+        add(&mut r, "a.b", r#""provides":["bees"],"requires":[{"capability":"articles"}]"#).unwrap();
+        r.resolve();
+        assert!(r.get("a.b").unwrap().disabled.is_some());
+        assert_eq!(r.get("a.c").unwrap().disabled.as_deref(), Some("needs bees, which no plugin provides"));
+        assert!(r.provider("bees").is_none());
+    }
+
+    #[test]
+    fn optional_requirement_never_disables() {
+        let mut r = Registry::new();
+        add(&mut r, "a.b", r#""requires":[{"capability":"articles","optional":true}]"#).unwrap();
+        r.resolve();
+        assert_eq!(r.get("a.b").unwrap().disabled, None);
+    }
+
+    #[test]
+    fn sidebar_order() {
+        let mut r = Registry::new();
+        add(&mut r, "a.one", r#""contributes":{"views":[{"id":"v","title":"V"}],"sidebar":[
+            {"id":"run","title":"Run","icon":"i","section":"run","view":"v"},
+            {"id":"w2","title":"W2","icon":"i","section":"write","view":"v","order":2}]}"#)
+        .unwrap();
+        add(&mut r, "a.two", r#""contributes":{"views":[{"id":"v","title":"V"}],"sidebar":[
+            {"id":"top","title":"Top","icon":"i","section":"top","view":"v"},
+            {"id":"w1","title":"W1","icon":"i","section":"write","view":"v","order":1}]}"#)
+        .unwrap();
+        let ids: Vec<String> = r.sidebar().into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["top", "w1", "w2", "run"]);
+    }
+
+    #[test]
+    fn disabled_commands_left_out() {
+        let mut r = Registry::new();
+        add(&mut r, "a.one", r#""contributes":{"commands":[{"id":"one","title":"One","action":"x"}]}"#).unwrap();
+        add(&mut r, "a.two", r#""requires":[{"capability":"nope"}],"contributes":{"commands":[{"id":"two","title":"Two","action":"x"}]}"#).unwrap();
+        add(&mut r, "a.three", r#""contributes":{"commands":[{"id":"three","title":"Three","action":"x"}]}"#).unwrap();
+        r.resolve();
+        let ids: Vec<String> = r.commands().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["one", "three"]);
+    }
+
+    #[test]
+    fn load_dir_reports_bad_folders() {
+        let dir = std::env::temp_dir().join(format!("relay-plugin-registry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("good")).unwrap();
+        std::fs::create_dir_all(dir.join("bad")).unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::write(
+            dir.join("good/manifest.json"),
+            r#"{"id":"test.good","name":"G","publisher":"P","version":"0.1.0","min_relay":"0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("bad/manifest.json"), "{ not json").unwrap();
+
+        let mut r = Registry::new();
+        let errors = r.load_dir(&dir, V);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("bad: "), "{errors:?}");
+        let good = r.get("test.good").unwrap();
+        assert!(!good.builtin);
+        assert_eq!(good.dir.as_deref(), Some(dir.join("good").as_path()));
+        assert!(r.load_dir(&dir, V).is_empty());
+    }
+}

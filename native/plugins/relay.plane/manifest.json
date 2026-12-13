@@ -1,0 +1,59 @@
+{
+  "id": "relay.plane",
+  "name": "Plane",
+  "publisher": "Relay",
+  "version": "0.1.0",
+  "min_relay": "0.0.0",
+  "legacy_core": true,
+  "services": [
+    "PlaneService"
+  ],
+  "permissions": [
+    "vault",
+    "secrets",
+    "locked_data",
+    "ai",
+    "network",
+    "logs",
+    "notify"
+  ],
+  "provides": [
+    "plane-items"
+  ],
+  "contributes": {
+    "views": [
+      {
+        "id": "attention",
+        "title": "Attention"
+      },
+      {
+        "id": "board",
+        "title": "Board"
+      }
+    ],
+    "sidebar": [
+      {
+        "id": "attention",
+        "title": "Attention",
+        "icon": "bell",
+        "section": "top",
+        "view": "attention",
+        "order": 0
+      }
+    ],
+    "commands": [
+      {
+        "id": "attention",
+        "title": "Attention",
+        "keys": "G A",
+        "view": "attention"
+      },
+      {
+        "id": "sync",
+        "title": "Sync now",
+        "keys": "⌘ R",
+        "action": "sync"
+      }
+    ]
+  }
+}

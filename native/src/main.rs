@@ -8,6 +8,7 @@
 mod core;
 mod html;
 mod palette;
+mod plugins;
 mod plane;
 mod prefs;
 mod settings;

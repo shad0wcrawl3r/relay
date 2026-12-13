@@ -1,0 +1,68 @@
+{
+  "id": "relay.buffer",
+  "name": "Buffer",
+  "publisher": "Relay",
+  "version": "0.1.0",
+  "min_relay": "0.0.0",
+  "legacy_core": true,
+  "services": [
+    "BufferService"
+  ],
+  "permissions": [
+    "vault",
+    "secrets",
+    "ai",
+    "network",
+    "logs",
+    "notify"
+  ],
+  "requires": [
+    {
+      "capability": "articles"
+    }
+  ],
+  "contributes": {
+    "views": [
+      {
+        "id": "buffer",
+        "title": "Buffer"
+      },
+      {
+        "id": "timeline",
+        "title": "Timeline"
+      }
+    ],
+    "sidebar": [
+      {
+        "id": "timeline",
+        "title": "Timeline",
+        "icon": "calendar",
+        "section": "top",
+        "view": "timeline",
+        "order": 1
+      },
+      {
+        "id": "buffer",
+        "title": "Buffer",
+        "icon": "layers",
+        "section": "write",
+        "view": "buffer",
+        "order": 1
+      }
+    ],
+    "commands": [
+      {
+        "id": "buffer",
+        "title": "Buffer",
+        "keys": "B",
+        "view": "buffer"
+      },
+      {
+        "id": "timeline",
+        "title": "Timeline",
+        "keys": "L",
+        "view": "timeline"
+      }
+    ]
+  }
+}

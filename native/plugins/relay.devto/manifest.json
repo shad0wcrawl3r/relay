@@ -1,0 +1,55 @@
+{
+  "id": "relay.devto",
+  "name": "Dev.to",
+  "publisher": "Relay",
+  "version": "0.1.0",
+  "min_relay": "0.0.0",
+  "legacy_core": true,
+  "services": [
+    "PostService",
+    "ShipLogService"
+  ],
+  "permissions": [
+    "vault",
+    "secrets",
+    "ai",
+    "network",
+    "logs",
+    "notify"
+  ],
+  "provides": [
+    "articles"
+  ],
+  "requires": [
+    {
+      "capability": "plane-items",
+      "optional": true
+    }
+  ],
+  "contributes": {
+    "views": [
+      {
+        "id": "posts",
+        "title": "Posts"
+      }
+    ],
+    "sidebar": [
+      {
+        "id": "posts",
+        "title": "Posts",
+        "icon": "pen",
+        "section": "write",
+        "view": "posts",
+        "order": 0
+      }
+    ],
+    "commands": [
+      {
+        "id": "posts",
+        "title": "Posts",
+        "keys": "E",
+        "view": "posts"
+      }
+    ]
+  }
+}

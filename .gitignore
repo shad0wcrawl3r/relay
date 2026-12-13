@@ -11,3 +11,6 @@ build/android/overlay.json
 build/android/gen/
 # Secrets
 config.toml
+
+# Rust binaries live in src/bin
+!native/crates/*/src/bin/

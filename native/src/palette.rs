@@ -7,7 +7,8 @@ use gpui::{ClickEvent, Context, Entity, Focusable, Subscription, Window, div, pr
 
 use crate::theme as t;
 use crate::ui::input::{InputEvent, TextInput};
-use crate::{Relay, Route, plane};
+use crate::{Relay, Route, plane, plugins};
+use relay_plugin::manifest::Command;
 
 pub struct Palette {
     pub input: Entity<TextInput>,
@@ -114,22 +115,36 @@ pub fn choices(snap: &plane::Snapshot, text: &str, target: Option<&str>) -> Vec<
         });
     }
     const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    // The built-in plugins' commands, in load order.
+    let commands = || {
+        plugins::registry()
+            .plugins()
+            .iter()
+            .filter(|p| p.disabled.is_none())
+            .flat_map(|p| p.manifest.contributes.commands.iter())
+    };
+    let keys = |c: &'static Command| c.keys.as_deref().unwrap_or("");
     let mut nav = vec![];
     if plane_on {
-        nav.push(("Attention".to_string(), "G A", Action::Go(Route::Attention)));
+        if let Some(c) = commands().find(|c| c.view.as_deref() == Some("attention")) {
+            nav.push((c.title.clone(), keys(c), Action::Go(Route::Attention)));
+        }
         for (i, p) in snap.projects.iter().take(9).enumerate() {
             nav.push((format!("{} board", p.name), DIGITS[i], Action::Go(Route::Project(p.id.clone()))));
         }
     }
-    nav.extend([
-        ("Posts".to_string(), "E", Action::Go(Route::Posts)),
-        ("Buffer".to_string(), "B", Action::Go(Route::Buffer)),
-        ("Timeline".to_string(), "L", Action::Go(Route::Timeline)),
-        ("Terminal".to_string(), "T", Action::Go(Route::Terminal)),
-        ("Settings".to_string(), "⌘ ,", Action::Go(Route::Settings)),
-    ]);
-    if plane_on {
-        nav.push(("Sync now".to_string(), "⌘ R", Action::Sync));
+    for c in commands() {
+        let view = c.view.as_deref();
+        if matches!(view, None | Some("attention") | Some("board")) {
+            continue;
+        }
+        if let Some(route) = view.and_then(plugins::route_for_view) {
+            nav.push((c.title.clone(), keys(c), Action::Go(route)));
+        }
+    }
+    nav.push(("Settings".to_string(), "⌘ ,", Action::Go(Route::Settings)));
+    if plane_on && let Some(c) = commands().find(|c| c.action.as_deref() == Some("sync")) {
+        nav.push((c.title.clone(), keys(c), Action::Sync));
     }
     out.extend(
         nav.into_iter()

@@ -1,0 +1,71 @@
+//! The first-party plugins' manifests load and fit together.
+
+use relay_plugin::registry::{Registry, Route};
+
+const PLANE: &str = include_str!("../../../plugins/relay.plane/manifest.json");
+const DEVTO: &str = include_str!("../../../plugins/relay.devto/manifest.json");
+const BUFFER: &str = include_str!("../../../plugins/relay.buffer/manifest.json");
+const TERMINAL: &str = include_str!("../../../plugins/relay.terminal/manifest.json");
+
+const RELAY: &str = "0.0.0";
+
+fn load(manifests: &[&str]) -> Registry {
+    let mut r = Registry::new();
+    for m in manifests {
+        r.add_json(m, true, RELAY).unwrap();
+    }
+    r.resolve();
+    r
+}
+
+fn all() -> Registry {
+    load(&[PLANE, DEVTO, BUFFER, TERMINAL])
+}
+
+#[test]
+fn all_load_enabled() {
+    let r = all();
+    assert_eq!(r.plugins().len(), 4);
+    for p in r.plugins() {
+        assert_eq!(p.disabled, None, "{} is disabled", p.manifest.id);
+    }
+}
+
+#[test]
+fn routes() {
+    let r = all();
+    let legacy = |id: &str| Route::LegacyCore(id.into());
+    assert_eq!(r.route("PlaneService.Snapshot"), legacy("relay.plane"));
+    assert_eq!(r.route("PostService.List"), legacy("relay.devto"));
+    assert_eq!(r.route("ShipLogService.Draft"), legacy("relay.devto"));
+    assert_eq!(r.route("BufferService.Overview"), legacy("relay.buffer"));
+    assert_eq!(r.route("SettingsService.Get"), Route::Core);
+    assert_eq!(r.route("TerminalService.List"), Route::Unknown);
+}
+
+#[test]
+fn sidebar_order() {
+    let ids: Vec<String> = all().sidebar().into_iter().map(|e| e.id).collect();
+    assert_eq!(ids, ["attention", "timeline", "posts", "buffer", "terminal"]);
+}
+
+#[test]
+fn view_commands_in_order() {
+    let titles: Vec<String> = all().commands().into_iter().filter(|c| c.view.is_some()).map(|c| c.title).collect();
+    assert_eq!(titles, ["Attention", "Posts", "Buffer", "Timeline", "Terminal"]);
+}
+
+#[test]
+fn buffer_needs_devto() {
+    let r = load(&[PLANE, BUFFER, TERMINAL]);
+    let reason = "needs articles, which no plugin provides".to_string();
+    assert_eq!(r.get("relay.buffer").unwrap().disabled, Some(reason.clone()));
+    assert_eq!(r.route("BufferService.Overview"), Route::Disabled { id: "relay.buffer".into(), reason });
+}
+
+#[test]
+fn refused_as_third_party() {
+    for m in [PLANE, DEVTO, BUFFER, TERMINAL] {
+        assert!(Registry::new().add_json(m, false, RELAY).is_err());
+    }
+}

@@ -4086,6 +4086,7 @@ dependencies = [
  "gpui_platform",
  "jiff",
  "libc",
+ "relay-plugin",
  "scraper",
  "serde",
  "serde_json",
@@ -4098,7 +4099,6 @@ dependencies = [
 name = "relay-plugin"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "async-channel",
  "libc",
  "serde",

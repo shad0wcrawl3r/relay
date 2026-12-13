@@ -115,16 +115,22 @@ impl Core {
 
     /// Calls `Service.Method` with JSON arguments.
     pub fn call(&self, method: &str, args: Vec<Value>) -> impl Future<Output = Result<Value>> + use<> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        // A method whose plugin is off never reaches relay-core.
+        let allowed = crate::plugins::check_core_call(method);
         let (tx, rx) = async_channel::bounded(1);
-        self.pending.lock().unwrap().insert(id, tx);
-        let line = serde_json::json!({ "id": id, "method": method, "args": args }).to_string() + "\n";
-        let sent = self.out.lock().unwrap().write_all(line.as_bytes());
-        if sent.is_err() {
-            self.pending.lock().unwrap().remove(&id);
+        let mut sent = Ok(());
+        if allowed.is_ok() {
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            self.pending.lock().unwrap().insert(id, tx);
+            let line = serde_json::json!({ "id": id, "method": method, "args": args }).to_string() + "\n";
+            sent = self.out.lock().unwrap().write_all(line.as_bytes());
+            if sent.is_err() {
+                self.pending.lock().unwrap().remove(&id);
+            }
         }
         let method = method.to_string();
         async move {
+            allowed.map_err(|e| anyhow!(e))?;
             sent.with_context(|| format!("{method}: relay-core isn't running"))?;
             rx.recv().await.map_err(|_| anyhow!("relay-core stopped"))?
         }
