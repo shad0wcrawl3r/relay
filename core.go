@@ -89,7 +89,7 @@ func main() {
 	}
 	srv.Register("Core", &CoreService{srv})
 	// Only the native app has plugins, so the Wails app doesn't serve this.
-	srv.Register("PluginHostService", newPluginHostService(svc.ai))
+	srv.Register("PluginHostService", newPluginHostService(svc.ai, svc.posts))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

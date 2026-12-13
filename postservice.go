@@ -30,6 +30,36 @@ type PostService struct {
 	remote   map[int]devto.Article
 	syncedAt time.Time
 	syncErr  string
+	// plugin is set while the native app's Dev.to plugin owns posts and
+	// Dev.to: the methods other services use ask it (plugincall.go).
+	plugin pluginCaller
+}
+
+func (s *PostService) setPlugin(c pluginCaller) {
+	s.mu.Lock()
+	s.plugin = c
+	s.mu.Unlock()
+}
+
+func (s *PostService) viaPlugin() pluginCaller {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.plugin
+}
+
+// remoteArticle is Dev.to's copy of an article as last synced.
+func (s *PostService) remoteArticle(devtoID int) (devto.Article, bool) {
+	if call := s.viaPlugin(); call != nil {
+		var a *devto.Article
+		if err := call(context.Background(), &a, "PostService.Article", devtoID); err != nil || a == nil {
+			return devto.Article{}, false
+		}
+		return *a, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.remote[devtoID]
+	return a, ok
 }
 
 // PostSummary is one row in the posts sidebar.
@@ -156,6 +186,11 @@ func (s *PostService) Sync(ctx context.Context) (PostList, error) {
 
 // Get loads a post; a Dev.to-only article is imported into a local file first.
 func (s *PostService) Get(id string) (posts.Post, error) {
+	if call := s.viaPlugin(); call != nil {
+		var p posts.Post
+		err := call(context.Background(), &p, "PostService.Get", id)
+		return p, err
+	}
 	if !strings.HasPrefix(id, remotePrefix) {
 		return s.store.Get(id)
 	}
@@ -342,6 +377,13 @@ func (s *PostService) Publish(ctx context.Context, id string) (posts.Post, error
 // articleBody is the article as Dev.to has it, falling back to the local copy.
 // The two differ once the user edits on Dev.to.
 func (s *PostService) articleBody(p posts.Post) string {
+	if call := s.viaPlugin(); call != nil {
+		var body string
+		if err := call(context.Background(), &body, "PostService.ArticleBody", p.ID); err == nil {
+			return body
+		}
+		return p.Body
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if a, ok := s.remote[p.DevtoID]; ok && p.DevtoID != 0 && a.BodyMarkdown != "" {
@@ -353,6 +395,11 @@ func (s *PostService) articleBody(p posts.Post) string {
 // PublishedURL returns the live article's link, or an error if Dev.to hasn't
 // published it.
 func (s *PostService) PublishedURL(id string) (string, error) {
+	if call := s.viaPlugin(); call != nil {
+		var url string
+		err := call(context.Background(), &url, "PostService.PublishedURL", id)
+		return url, err
+	}
 	p, err := s.store.Get(id)
 	if err != nil {
 		return "", err
@@ -371,6 +418,11 @@ func (s *PostService) PublishedURL(id string) (string, error) {
 func (s *PostService) PromotionURL(bufferID string) string {
 	if bufferID == "" {
 		return ""
+	}
+	if call := s.viaPlugin(); call != nil {
+		var url string
+		_ = call(context.Background(), &url, "PostService.PromotionURL", bufferID)
+		return url
 	}
 	local, err := s.store.List()
 	if err != nil {
@@ -393,6 +445,11 @@ func (s *PostService) PromotionURL(bufferID string) string {
 
 // RecordPromotion notes a post sent to Buffer on the local article.
 func (s *PostService) RecordPromotion(id string, promo posts.Promotion) (posts.Post, error) {
+	if call := s.viaPlugin(); call != nil {
+		var p posts.Post
+		err := call(context.Background(), &p, "PostService.RecordPromotion", id, promo)
+		return p, err
+	}
 	p, err := s.store.Get(id)
 	if err != nil {
 		return posts.Post{}, err

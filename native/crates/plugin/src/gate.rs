@@ -34,6 +34,16 @@ pub fn check(m: &Manifest, method: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The keychain entry a plugin's `secret_get` reads: its own namespace, or
+/// with `relay:<name>`, one of Relay's own entries its grants name.
+pub fn secret_key(m: &Manifest, key: &str) -> Result<String, String> {
+    match key.strip_prefix("relay:") {
+        Some(name) if m.grants.iter().any(|g| g.strip_prefix("secret:") == Some(name)) => Ok(name.to_string()),
+        Some(name) => Err(format!("{} may not read Relay's {name:?}", m.id)),
+        None => namespaced(&m.id, key),
+    }
+}
+
 /// The key a plugin's value is stored under.
 pub fn namespaced(plugin_id: &str, key: &str) -> Result<String, String> {
     if key.is_empty() || key.starts_with('/') || key.contains('\0') || key.split('/').any(|c| c == "..") {
@@ -51,6 +61,16 @@ mod tests {
             r#"{"id":"test.echo","name":"Echo","publisher":"Relay","version":"0.1.0","min_relay":"0.0.0","exec":"echo","permissions":["vault","logs"]}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn granted_secrets() {
+        let mut m = echo();
+        assert_eq!(secret_key(&m, "token").unwrap(), "plugin/test.echo/token");
+        assert_eq!(secret_key(&m, "relay:devto-api-key").unwrap_err(), "test.echo may not read Relay's \"devto-api-key\"");
+        m.grants = vec!["secret:devto-api-key".into()];
+        assert_eq!(secret_key(&m, "relay:devto-api-key").unwrap(), "devto-api-key");
+        assert!(secret_key(&m, "relay:plane-oauth").is_err());
     }
 
     #[test]

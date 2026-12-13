@@ -239,6 +239,18 @@ impl Plugin {
         run: &RunDir,
         core: Arc<dyn Core>,
     ) -> Result<(Arc<Plugin>, Events), String> {
+        Self::start_with_env(exec, manifest, relay_version, run, core, &[])
+    }
+
+    /// Like `start`, adding variables its grants allow (`RELAY_POSTS_DIR`).
+    pub fn start_with_env(
+        exec: &Path,
+        manifest: &Manifest,
+        relay_version: &str,
+        run: &RunDir,
+        core: Arc<dyn Core>,
+        env: &[(&str, &Path)],
+    ) -> Result<(Arc<Plugin>, Events), String> {
         let fail = |e: std::io::Error| format!("starting {}: {e}", exec.display());
         let secret: Arc<str> = new_secret()?.into();
         let (socket, host_socket) = run.sockets();
@@ -273,6 +285,9 @@ impl Plugin {
             if let Some(v) = std::env::var_os(name) {
                 cmd.env(name, v);
             }
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
         }
         cmd.env("RELAY_PLUGIN_ID", &manifest.id)
             .env("RELAY_PLUGIN_SOCKET", &socket)
@@ -490,7 +505,7 @@ impl Host for HostService {
 
     async fn secret_get(&self, req: Request<proto::KeyRequest>) -> Result<Response<proto::StringReply>, Status> {
         self.allow("Secrets.Get")?;
-        let key = self.key(&req.into_inner().key)?;
+        let key = gate::secret_key(&self.manifest, &req.into_inner().key).map_err(Status::permission_denied)?;
         let v = self.core(move |c| c.secret_get(&key)).await?;
         Ok(Response::new(proto::StringReply { found: v.is_some(), value: v.unwrap_or_default() }))
     }

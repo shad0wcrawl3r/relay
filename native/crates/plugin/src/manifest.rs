@@ -32,6 +32,12 @@ pub struct Manifest {
     pub listens: Vec<String>,
     #[serde(default)]
     pub contributes: Contributions,
+    /// Access beyond the gate, for Relay's own plugins only (refused for
+    /// any other): `posts_dir` (the posts folder shared with the Wails app,
+    /// as `RELAY_POSTS_DIR`) and `secret:<name>` (read one of Relay's own
+    /// keychain entries, as `relay:<name>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -166,6 +172,17 @@ impl Manifest {
         let relay_tuple = parse_version(relay_version).ok_or_else(|| format!("bad Relay version {:?}", relay_version))?;
         if min_tuple > relay_tuple {
             return Err(format!("needs Relay {} or later", self.min_relay));
+        }
+
+        // grants
+        for g in &self.grants {
+            if !builtin {
+                return Err("only built-in plugins can have grants".to_string());
+            }
+            let secret = g.strip_prefix("secret:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+            if g != "posts_dir" && !secret {
+                return Err(format!("bad grant {g:?}"));
+            }
         }
 
         // legacy_core rules
@@ -312,6 +329,18 @@ mod tests {
     fn test_base_validates() {
         let m = base();
         assert!(m.validate(false, "0.1.0").is_ok());
+    }
+
+    #[test]
+    fn grants_are_for_builtins_only() {
+        let mut m = base();
+        m.grants = vec!["posts_dir".into(), "secret:devto-api-key".into()];
+        assert_eq!(m.validate(false, "0.1.0").unwrap_err(), "only built-in plugins can have grants");
+        assert!(m.validate(true, "0.1.0").is_ok());
+        m.grants = vec!["home_dir".into()];
+        assert_eq!(m.validate(true, "0.1.0").unwrap_err(), "bad grant \"home_dir\"");
+        m.grants = vec!["secret:".into()];
+        assert!(m.validate(true, "0.1.0").is_err());
     }
 
     #[test]

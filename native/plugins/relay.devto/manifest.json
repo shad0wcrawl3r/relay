@@ -51,5 +51,9 @@
         "view": "posts"
       }
     ]
-  }
+  },
+  "grants": [
+    "posts_dir",
+    "secret:devto-api-key"
+  ]
 }

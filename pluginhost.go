@@ -25,13 +25,17 @@ import (
 // accepts keys in that form, so it can never reach Relay's own entries.
 // Nothing here logs keys, values, prompts or replies.
 type PluginHostService struct {
-	mu   sync.Mutex
-	path string
-	ai   *AIService
+	mu    sync.Mutex
+	path  string
+	ai    *AIService
+	posts *PostService
+	calls pluginCalls
+	// emit sends an event to the app; tests replace it.
+	emit func(name string, data any)
 }
 
-func newPluginHostService(aiSvc *AIService) *PluginHostService {
-	return &PluginHostService{path: filepath.Join(config.AppDir(), "plugin-data.json"), ai: aiSvc}
+func newPluginHostService(aiSvc *AIService, posts *PostService) *PluginHostService {
+	return &PluginHostService{path: filepath.Join(config.AppDir(), "plugin-data.json"), ai: aiSvc, posts: posts, emit: emit}
 }
 
 const (
@@ -160,9 +164,14 @@ type PluginSecret struct {
 	Value string `json:"value"`
 }
 
-// SecretGet reads a plugin's secret from the keychain.
+// grantedSecrets are Relay's own keychain entries a built-in plugin may
+// read (its manifest's secret:<name> grant, which the app checks and
+// allows only for built-ins). Read only: Settings still sets them.
+var grantedSecrets = []string{"devto-api-key"}
+
+// SecretGet reads a plugin's secret from the keychain, or a granted one of Relay's.
 func (s *PluginHostService) SecretGet(key string) (PluginSecret, error) {
-	if err := checkPluginKey(key); err != nil {
+	if err := checkPluginKey(key); err != nil && !slices.Contains(grantedSecrets, key) {
 		return PluginSecret{}, err
 	}
 	v, err := keychain.Get(config.KeyringService, key)

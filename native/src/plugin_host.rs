@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -176,16 +176,32 @@ pub struct Running {
     /// The app dir, from relay-core; plugins are in its `plugins` folder.
     pub app_dir: Option<PathBuf>,
     run: Option<Arc<RunDir>>,
-    plugins: BTreeMap<String, Arc<Plugin>>,
     starting: BTreeSet<String>,
     /// Why a plugin that's on isn't running.
     pub errors: BTreeMap<String, String>,
     notes: Option<async_channel::Sender<Note>>,
 }
 
+/// The running plugins, by id. Global so relay-core calls (core.rs) can
+/// reach a plugin that serves the method.
+static LIVE: RwLock<BTreeMap<String, Arc<Plugin>>> = RwLock::new(BTreeMap::new());
+
+fn live() -> std::sync::RwLockReadGuard<'static, BTreeMap<String, Arc<Plugin>>> {
+    LIVE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn live_mut() -> std::sync::RwLockWriteGuard<'static, BTreeMap<String, Arc<Plugin>>> {
+    LIVE.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A running plugin.
+pub fn running(id: &str) -> Option<Arc<Plugin>> {
+    live().get(id).cloned()
+}
+
 impl Running {
     pub fn is_running(&self, id: &str) -> bool {
-        self.plugins.contains_key(id)
+        live().contains_key(id)
     }
 }
 
@@ -250,30 +266,46 @@ impl Relay {
                 }
             }
         }
-        let host = &mut self.plugin_host;
-        // Stop what's off, and notice what died.
+        // Stop what's off.
         let reg = plugins::registry();
+        // Installed plugins run from their folder; built-in ones ship next to
+        // the app, like relay-core.
+        let beside_app = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
         let wanted: BTreeMap<String, (PathBuf, relay_plugin::manifest::Manifest)> = reg
             .plugins()
             .iter()
-            .filter(|p| !p.builtin && p.disabled.is_none())
-            .filter_map(|p| Some((p.manifest.id.clone(), (p.dir.as_ref()?.join(p.manifest.exec.as_ref()?), p.manifest.clone()))))
+            .filter(|p| p.disabled.is_none())
+            .filter_map(|p| {
+                let exec = p.manifest.exec.as_ref()?;
+                let folder = if p.builtin { beside_app.clone()? } else { p.dir.clone()? };
+                Some((p.manifest.id.clone(), (folder.join(exec), p.manifest.clone())))
+            })
             .collect();
         drop(reg);
-        host.plugins.retain(|id, _| wanted.contains_key(id));
+        let before = live().len();
+        live_mut().retain(|id, _| wanted.contains_key(id));
+        if live().len() != before {
+            self.report_served();
+        }
+        let host = &mut self.plugin_host;
         host.errors.retain(|id, _| wanted.contains_key(id));
         let Some(run) = host.run.clone() else { return };
         let Some(notes) = host.notes.clone() else { return };
         for (id, (exec, manifest)) in wanted {
-            if host.plugins.contains_key(&id) || host.starting.contains(&id) || host.errors.contains_key(&id) {
+            if live().contains_key(&id) || host.starting.contains(&id) || host.errors.contains_key(&id) {
                 continue;
             }
             host.starting.insert(id.clone());
             let settings = Value::Object(state.settings_for(&manifest));
             let bridge: Arc<dyn process::Core> = Arc::new(Bridge { core: core.clone(), notes: notes.clone() });
             let run = run.clone();
+            // What its grants open (built-ins only; the manifest check refuses others).
+            let posts = dir.join("posts");
+            let env: Vec<(&str, PathBuf)> =
+                manifest.grants.iter().filter(|g| *g == "posts_dir").map(|_| ("RELAY_POSTS_DIR", posts.clone())).collect();
             let start = cx.background_executor().spawn(async move {
-                let (plugin, events) = Plugin::start(&exec, &manifest, plugins::RELAY_VERSION, &run, bridge)?;
+                let env: Vec<(&str, &std::path::Path)> = env.iter().map(|(k, v)| (*k, v.as_path())).collect();
+                let (plugin, events) = Plugin::start_with_env(&exec, &manifest, plugins::RELAY_VERSION, &run, bridge, &env)?;
                 // Its settings first, before anything else reaches it.
                 let _ = plugin.call_blocking(SETTINGS_METHOD, vec![settings]);
                 Ok::<_, String>((plugin, events))
@@ -289,7 +321,8 @@ impl Relay {
                                 return;
                             }
                             this.watch_plugin(&id, &plugin, cx);
-                            this.plugin_host.plugins.insert(id.clone(), plugin);
+                            live_mut().insert(id.clone(), plugin);
+                            this.report_served();
                             this.forward_events(id, events, cx);
                         }
                         Err(e) => {
@@ -327,10 +360,14 @@ impl Relay {
 
     fn plugin_crashed(&mut self, id: &str, plugin: &Arc<Plugin>, cx: &mut Context<Self>) {
         // Only the instance that's running now: not one already replaced.
-        if !self.plugin_host.plugins.get(id).is_some_and(|p| Arc::ptr_eq(p, plugin)) {
-            return;
+        {
+            let mut live = live_mut();
+            if !live.get(id).is_some_and(|p| Arc::ptr_eq(p, plugin)) {
+                return;
+            }
+            live.remove(id);
         }
-        self.plugin_host.plugins.remove(id);
+        self.report_served();
         self.plugin_host.errors.insert(id.to_string(), "it stopped unexpectedly.".into());
         let name = plugins::catalog().get(id).map(|p| p.manifest.name.clone()).unwrap_or_else(|| id.to_string());
         self.toasts.ask(format!("The {name} plugin stopped unexpectedly."), Action::RestartPlugin(id.to_string()), Instant::now());
@@ -345,10 +382,46 @@ impl Relay {
         cx.notify();
     }
 
+    /// Answers relay-core's "plugin:call": a method of a service a running
+    /// plugin serves (Buffer asking Dev.to for an article link). Anything
+    /// else is refused, so relay-core can't reach a plugin's `Relay.*`.
+    pub(crate) fn answer_core(&mut self, data: Value, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let id = data.get("id").cloned().unwrap_or(Value::Null);
+        let method = data.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+        let args = data.get("args").and_then(Value::as_array).cloned().unwrap_or_default();
+        let plugin = plugins::serving_plugin(&method).and_then(|p| running(&p));
+        let call = plugin.map(|p| p.call(&method, args));
+        cx.background_executor()
+            .spawn(async move {
+                let (result, err) = match call {
+                    Some(c) => match c.await {
+                        Ok(v) => (v, String::new()),
+                        Err(e) => (Value::Null, e),
+                    },
+                    None => (Value::Null, format!("{method}: no running plugin serves it")),
+                };
+                let _ = core.call("PluginHostService.Reply", vec![id, result, Value::from(err)]).await;
+            })
+            .detach();
+    }
+
+    /// Tells relay-core which services running plugins serve, so its own
+    /// copies (Go's PostService) ask the plugin instead.
+    fn report_served(&self) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let reg = plugins::registry();
+        let served: Vec<String> =
+            live().keys().filter_map(|id| reg.get(id)).flat_map(|p| p.manifest.services.iter().cloned()).collect();
+        drop(reg);
+        let call = core.call("PluginHostService.SetServed", vec![json!(served)]);
+        std::thread::spawn(move || block_on(call));
+    }
+
     /// Runs a plugin's command (⌘K). A text reply is shown as a toast.
     pub(crate) fn call_plugin(&mut self, id: &str, method: &str, cx: &mut Context<Self>) {
         let name = plugins::catalog().get(id).map(|p| p.manifest.name.clone()).unwrap_or_else(|| id.to_string());
-        let Some(p) = self.plugin_host.plugins.get(id) else {
+        let Some(p) = running(id) else {
             let why = self.plugin_host.errors.get(id).cloned().unwrap_or_else(|| "it's still starting.".into());
             self.toast(format!("The {name} plugin isn't running: {why}"), true, false, cx);
             return;
@@ -372,10 +445,9 @@ impl Relay {
         cx.spawn(async move |this, cx| {
             while let Ok((name, data)) = events.recv().await {
                 let calls = this
-                    .update(cx, |this, _| {
+                    .update(cx, |_, _| {
                         let reg = plugins::registry();
-                        this.plugin_host
-                            .plugins
+                        live()
                             .iter()
                             .filter(|(id, _)| **id != from)
                             .filter(|(id, _)| reg.get(id).is_some_and(|p| p.manifest.listens.contains(&name)))
@@ -393,7 +465,7 @@ impl Relay {
 
     /// Sends a running plugin its settings again, after the user changed them.
     pub(crate) fn push_plugin_settings(&self, id: &str, cx: &mut Context<Self>) {
-        let (Some(state), Some(p)) = (&self.plugin_state, self.plugin_host.plugins.get(id)) else { return };
+        let (Some(state), Some(p)) = (&self.plugin_state, running(id)) else { return };
         let Some(loaded) = plugins::catalog().get(id) else { return };
         let call = p.call(SETTINGS_METHOD, vec![Value::Object(state.settings_for(&loaded.manifest))]);
         cx.background_executor().spawn(call).detach();

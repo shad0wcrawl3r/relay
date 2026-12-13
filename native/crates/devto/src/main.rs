@@ -33,7 +33,13 @@ fn main() {
             let _ = c.log(level, msg);
         }
     });
-    let posts = PostService::new(store, Forem::default(), key, log);
+    // Debug builds can point at a fake Forem (tests); release builds can't,
+    // so nothing can send the user's key elsewhere.
+    #[cfg(debug_assertions)]
+    let forem = std::env::var("RELAY_DEVTO_BASE").map(Forem::new).unwrap_or_default();
+    #[cfg(not(debug_assertions))]
+    let forem = Forem::default();
+    let posts = PostService::new(store, forem, key, log);
     sdk::serve(env!("CARGO_PKG_VERSION"), move |c, method, args| {
         if ctx.get().is_none() {
             let _ = ctx.set(c.clone());

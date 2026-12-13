@@ -82,6 +82,12 @@ impl PostService {
             "Unlink" => self.unlink(&id()?).map(|p| post_json(&p)),
             "Drift" => self.drift_of(&id()?).map(|d| d.map_or(Value::Null, |d| json!(d))),
             "PullDevto" => self.pull(&id()?).map(|p| post_json(&p)),
+            // For relay-core (Buffer, AI, Insights), not the UI.
+            "ArticleBody" => self.store.get(&id()?).map(|p| Value::from(self.article_body(&p))),
+            "Article" => {
+                let dev = args.first().and_then(Value::as_i64).ok_or("argument 1 must be a Dev.to id")?;
+                Ok(self.remote().articles.get(&dev).map_or(Value::Null, |a| json!(a)))
+            }
             _ => Err(format!("PostService has no method {method}")),
         }
     }

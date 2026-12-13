@@ -70,10 +70,7 @@ func (s *BufferService) Insights(ctx context.Context, postID string, refresh boo
 	out := Insights{Buffer: "none", Promotions: []PromotionInsight{}, FetchedAt: time.Now()}
 
 	if p.DevtoID != 0 {
-		s.posts.mu.Lock()
-		a, ok := s.posts.remote[p.DevtoID]
-		s.posts.mu.Unlock()
-		if ok {
+		if a, ok := s.posts.remoteArticle(p.DevtoID); ok {
 			out.Devto = &DevtoInsights{Published: a.Published, Views: a.PageViewsCount, Reactions: a.PublicReactionsCount, Comments: a.CommentsCount, URL: a.URL}
 		}
 	}

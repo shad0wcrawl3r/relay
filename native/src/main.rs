@@ -303,6 +303,10 @@ impl Relay {
                 return;
             }
             while let Ok(ev) = events.recv().await {
+                if ev.name == "plugin:call" {
+                    this.update(cx, |this, cx| this.answer_core(ev.data, cx)).ok();
+                    continue;
+                }
                 let snap = match ev.name.as_str() {
                     "plane:snapshot" => serde_json::from_value::<plane::Snapshot>(ev.data).ok(),
                     _ => None,

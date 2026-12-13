@@ -137,7 +137,7 @@ impl Store {
             .filter_map(|e| e.file_name().to_str()?.strip_suffix(".md").map(str::to_string))
             .filter_map(|id| self.get(&id).ok())
             .collect();
-        out.sort_by(|a, b| b.meta.updated_at.cmp(&a.meta.updated_at));
+        out.sort_by_key(|p| std::cmp::Reverse(p.meta.updated_at));
         Ok(out)
     }
 

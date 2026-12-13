@@ -212,13 +212,21 @@ pub fn route_for_view(view: &str) -> Option<Route> {
     })
 }
 
+/// The plugin with its own process that serves `method`, if it's on.
+pub fn serving_plugin(method: &str) -> Option<String> {
+    match registry().route(method) {
+        PluginRoute::Plugin(id) => Some(id),
+        _ => None,
+    }
+}
+
 /// Whether the app may send `method` to relay-core: the core's own
 /// services, and services of enabled built-in plugins relay-core still serves.
 /// Methods no manifest claims yet (TerminalService, …) still go through.
 pub fn check_core_call(method: &str) -> Result<(), String> {
     match registry().route(method) {
         PluginRoute::Core | PluginRoute::LegacyCore(_) | PluginRoute::Unknown => Ok(()),
-        PluginRoute::Plugin(id) => Err(format!("{method} is served by the {id} plugin, which the app can't run yet")),
+        PluginRoute::Plugin(id) => Err(format!("{method}: the {id} plugin isn't running")),
         PluginRoute::Disabled { id, reason } => Err(format!("{method}: the {id} plugin is off ({reason})")),
     }
 }

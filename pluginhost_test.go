@@ -52,7 +52,7 @@ func TestPluginHostValues(t *testing.T) {
 
 func TestPluginHostRefusesOtherKeys(t *testing.T) {
 	s := testPluginHost(t)
-	for _, k := range []string{"", "data-key", "devto-api-key", "plugin/", "plugin/acme", "plugin/Acme/x", "plugin/acme/", "plugin/acme/a\nb", "ai-openai"} {
+	for _, k := range []string{"", "data-key", "plane-oauth", "plugin/", "plugin/acme", "plugin/Acme/x", "plugin/acme/", "plugin/acme/a\nb", "ai-openai"} {
 		if _, err := s.VaultGet(k); err == nil {
 			t.Errorf("VaultGet(%q) accepted", k)
 		}
@@ -65,6 +65,22 @@ func TestPluginHostRefusesOtherKeys(t *testing.T) {
 		if err := s.SecretSet(k, "x"); err == nil {
 			t.Errorf("SecretSet(%q) accepted", k)
 		}
+	}
+}
+
+func TestPluginHostGrantedSecretsAreReadOnly(t *testing.T) {
+	s := testPluginHost(t)
+	if err := keyring.Set(config.KeyringService, "devto-api-key", "dk"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.SecretGet("devto-api-key"); err != nil || v.Value != "dk" {
+		t.Fatalf("granted read: %+v, %v", v, err)
+	}
+	if err := s.SecretSet("devto-api-key", "x"); err == nil {
+		t.Fatal("a plugin overwrote Relay's Dev.to key")
+	}
+	if _, err := s.SecretGet("plane-oauth"); err == nil {
+		t.Fatal("read an entry no plugin is granted")
 	}
 }
 
