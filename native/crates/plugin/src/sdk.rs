@@ -26,7 +26,9 @@ use crate::proto::{self, PROTOCOL};
 type Host = HostClient<InterceptedService<Channel, AddSecret>>;
 
 /// What a handler can do besides answering: call into Relay.
-/// Each call needs the manifest permission named in the proto.
+/// Each call needs the manifest permission named in the proto. Cheap to
+/// clone: clones share the connection.
+#[derive(Clone)]
 pub struct Ctx {
     host: Host,
     rt: tokio::runtime::Handle,

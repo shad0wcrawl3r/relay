@@ -184,5 +184,22 @@ plugin's.
      reply shows as a toast.
    - Still to do: `Locked.` (no plugin can read locked Plane data yet).
 3. **Port the first-party plugins from relay-core to Rust, one at a time.**
+   Dev.to goes first (decided by Ashwin, 2026-12-13), with the native
+   Posts editor:
+   - **A plugin process**, `relay-devto` (`native/crates/devto`), serving
+     PostService and ShipLogService with the same method names and JSON as
+     Go, so the UI's calls don't change. The manifest stays `legacy_core`
+     until the plugin, the editor and the Go callbacks are all done, then
+     it switches to `exec` in one change.
+   - **Shared data while the Wails app exists:** built-in plugins may
+     declare `grants`, refused for any other plugin: `posts_dir` (the app
+     sets `RELAY_POSTS_DIR` to the posts folder) and `secret:<name>` (read
+     one of Relay's own keychain entries, here `devto-api-key`). Both apps
+     read and write the same post files, and unknown front-matter keys are
+     kept.
+   - **Go calls the plugin:** Buffer, AI and Settings in relay-core still
+     need posts (article links, recording promotions, a post's text). In
+     the native app relay-core asks the app, which calls the plugin, and
+     the reply comes back; the Wails build keeps Go's PostService.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

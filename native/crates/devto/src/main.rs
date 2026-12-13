@@ -1,0 +1,48 @@
+//! relay-devto: the Dev.to plugin process. Relay starts it; see
+//! relay_plugin::sdk for the protocol.
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+use relay_devto::forem::Forem;
+use relay_devto::posts::Store;
+use relay_devto::service::PostService;
+use relay_plugin::sdk::{self, Ctx};
+
+/// Relay's own keychain entry for the Dev.to key, which this built-in
+/// plugin may read (its `secret:devto-api-key` grant).
+const KEY: &str = "relay:devto-api-key";
+
+fn main() {
+    // The posts folder, shared with the Wails app (the `posts_dir` grant).
+    let dir = std::env::var_os("RELAY_POSTS_DIR").map(PathBuf::from).unwrap_or_else(|| {
+        eprintln!("relay-devto: RELAY_POSTS_DIR isn't set");
+        std::process::exit(2);
+    });
+    let store = Store::new(dir).unwrap_or_else(|e| {
+        eprintln!("relay-devto: posts folder: {e}");
+        std::process::exit(2);
+    });
+    // The service's key and log need the context, which arrives with the first call.
+    let ctx: Arc<OnceLock<Ctx>> = Arc::default();
+    let (c1, c2) = (ctx.clone(), ctx.clone());
+    let key = Box::new(move || c1.get().and_then(|c| c.secret_get(KEY).ok().flatten()).unwrap_or_default());
+    let log = Box::new(move |level: &str, msg: &str| {
+        if let Some(c) = c2.get() {
+            let level = if level == "notice" { "info" } else { level };
+            let _ = c.log(level, msg);
+        }
+    });
+    let posts = PostService::new(store, Forem::default(), key, log);
+    sdk::serve(env!("CARGO_PKG_VERSION"), move |c, method, args| {
+        if ctx.get().is_none() {
+            let _ = ctx.set(c.clone());
+        }
+        match method.split_once('.') {
+            Some(("PostService", m)) => posts.handle(m, &args),
+            // Settings: nothing to set yet. Events: none listened to.
+            Some(("Relay", _)) => Ok(serde_json::Value::Null),
+            _ => Err(format!("relay-devto doesn't serve {method}")),
+        }
+    })
+}
