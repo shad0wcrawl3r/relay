@@ -21,6 +21,10 @@
       "capability": "articles"
     }
   ],
+  "emits": [
+    "buffer:signin",
+    "buffer:failed"
+  ],
   "contributes": {
     "views": [
       {

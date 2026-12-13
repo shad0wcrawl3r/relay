@@ -20,6 +20,9 @@
   "provides": [
     "plane-items"
   ],
+  "emits": [
+    "plane:snapshot"
+  ],
   "contributes": {
     "views": [
       {

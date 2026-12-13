@@ -5,42 +5,47 @@ GPUI app (`design/gpui-migration.md` §6). Its rules on capabilities, privacy
 and distribution (§5, §6) still hold, and so do its security tests where a
 test still applies.
 
-**Status:** drafted by Claude on 2026-12-12 while Ashwin was away, to let
-the swarm start. Every point marked *(review)* is a choice Ashwin hasn't
-made yet.
+**Status:** drafted by Claude on 2026-12-12; transport (§1) and views (§3)
+decided by Ashwin on 2026-12-13.
 
 ## 1. What a plugin is
 
+Decided by Ashwin on 2026-12-13: **gRPC over Unix socket files**, as
+`plugins.md` §2 locked. (The first draft used a socketpair with JSON lines;
+that was dropped.)
+
 - **An executable plus a manifest** (`manifest.json`).
-- **The host starts it** with one end of a socketpair as fd 3, as the app
-  already starts relay-core (`native/src/core.rs`, `internal/rpc`).
-- **Messages are JSON, one per line**, in both directions:
-  - request: `{"id":1,"method":"Echo.Say","args":["hi"]}`
-  - response: `{"id":1,"result":…}` or `{"id":1,"error":"…"}`
-  - event: `{"event":"echo:said","data":…}`
-- **Either side may send requests.**
-  - The host calls the plugin's services.
-  - The plugin calls core methods (`Vault.*`, `Secrets.*`, `Ai.*`, `Log.*`,
-    `Notify.*`, `Locked.*`). The gate checks each one against the
-    manifest's permissions (§4).
-- **The first message is the handshake.** The host sends
-  `Plugin.Hello {protocol, relay_version, plugin_id}`. The plugin replies
-  `{protocol, plugin_id, version}`. A different protocol, a different ID or
-  no reply within 5 s means the plugin is refused (PS-4).
-- **When fd 3 closes, the plugin exits** (PS-6). The host kills the child
-  when it drops it, and restarts a crashed plugin with backoff: 0.5 s,
-  doubling, capped at 30 s, reset after 60 s up (PS-5).
-- **A plugin's environment** holds only `PATH`, `HOME`, `LANG`, `TMPDIR`
-  and `RELAY_PLUGIN_ID`.
-
-*(review)* **This replaces gRPC over socket files** (`plugins.md` §2):
-- a socketpair has no path, so no other user or process can connect, and
-  PS-2 and PS-3 hold without a handshake secret;
-- relay-core and plugins use one framing;
-- there's no protobuf toolchain.
-
-The cost is that a plugin can't be started by anything except the host,
-which is the intent anyway.
+- **The proto** is `native/crates/plugin/proto/relay_plugin.proto`, package
+  `relay.plugin.v1`:
+  - `Plugin`, served by the plugin: `Hello` and `Invoke(method, args_json)`.
+    The UI calls plugin services by name with JSON arguments, so `Invoke`
+    stays generic.
+  - `Host`, served by Relay to that plugin only: typed calls for `Vault`,
+    `Secrets`, `Ai`, `Log`, `Notify`, and `Emit` for events. Each passes
+    the gate (§4) as the method name it stands for (`Vault.Get`, …).
+- **Sockets live in a per-launch folder** under the app dir,
+  `run/<pid>/` (`0700`). Each plugin gets two sockets there (`0600`):
+  `<n>.plugin.sock`, which the plugin serves, and `<n>.host.sock`, which
+  Relay serves for that plugin alone, so Relay always knows who is calling.
+  Folders of launches that are no longer running are removed at start
+  (PS-6). Paths stay short: macOS allows 104 bytes.
+- **A per-launch, per-plugin secret** goes in the `relay-secret` metadata of
+  every call, both ways. A call without it is refused (PS-3).
+- **Starting a plugin:**
+  1. Relay starts it with `RELAY_PLUGIN_ID`, `RELAY_PLUGIN_SOCKET`,
+     `RELAY_HOST_SOCKET` and `RELAY_PLUGIN_SECRET`, and only `PATH`,
+     `HOME`, `LANG` and `TMPDIR` from its own environment.
+  2. The plugin serves its socket, then writes `ready` on stdout.
+  3. Relay calls `Hello {protocol, relay_version, plugin_id}`; the plugin
+     answers `{protocol, plugin_id, version}`. A different protocol, a
+     different ID or no `ready` within 5 s means the plugin is refused
+     (PS-4).
+- **When Relay goes away, the plugin exits:** its stdin is a pipe from
+  Relay, and the SDK exits at EOF (PS-6). Relay kills the child when it
+  drops it, and restarts a crashed plugin with backoff: 0.5 s, doubling,
+  capped at 30 s, reset after 60 s up (PS-5).
+- **Unix only for now.** Windows (third-class) needs AF_UNIX through a
+  custom listener later.
 
 ## 2. Manifest
 
@@ -55,6 +60,8 @@ which is the intent anyway.
 - `permissions`: any of `vault`, `secrets`, `ai`, `network`, `locked_data`,
   `logs`, `notify`.
 - `provides`: capabilities, for example `articles`.
+- `emits` and `listens`: event names (`area:name`, lowercase), for example
+  `plane:snapshot`.
 - `requires`: `{capability, optional}`. If a required capability has no
   provider, the plugin is disabled, with the reason shown.
 - `contributes`:
@@ -66,9 +73,9 @@ which is the intent anyway.
   - `settings`;
   - `views`.
 
-## 3. Views *(review)*
+## 3. Views
 
-This answers open question 1 in `gpui-migration.md` §7:
+Decided by Ashwin on 2026-12-13. This answers open question 1 in `gpui-migration.md` §7:
 - **First-party full views** (board, editor, Buffer, terminal) stay compiled
   into the app. Built-in manifests name them in `views`, and sidebar entries
   and commands open them by that name.
@@ -103,6 +110,25 @@ This answers open question 1 in `gpui-migration.md` §7:
   `SettingsService`, `PrefsService`, `LogService`, `AIService`,
   `GuideService`, `UpdateService`, `Core`.
 
+## 5a. The flow graph
+
+Decided by Ashwin on 2026-12-13: what each plugin uses and exposes is
+declared, so the connections can be drawn as a produces/consumes flow.
+`Registry::graph()` (`relay-plugin/src/graph.rs`) returns it:
+
+- **Nodes:** the core, each plugin (marked when off, with the reason),
+  and what flows between them: capabilities, events, services and core
+  APIs (one per permission).
+- **Edges point from producer to consumer:**
+  - plugin → capability it `provides` → plugin that `requires` it
+    (optional requirements are marked);
+  - plugin → event it `emits` → plugin that `listens`;
+  - plugin → service it serves (the UI calls it);
+  - core → API → plugin with that permission.
+- **A capability or event nobody enabled produces is marked missing.**
+- It serializes to JSON for a view. The view itself comes with step 2
+  (Settings → Plugins).
+
 ## 6. First-party plugins today
 
 | Plugin | Services | Notes |
@@ -122,6 +148,7 @@ This answers open question 1 in `gpui-migration.md` §7:
      through the registry.
 2. **After review:**
    - the sidebar from contributions;
+   - Settings → Plugins: the list, why one is off, and the flow graph (§5a);
    - settings forms;
    - the core side of the gate's `Vault.`, `Secrets.`, `Ai.`, `Log.` and
      `Notify.` methods (relay-core, until ported).

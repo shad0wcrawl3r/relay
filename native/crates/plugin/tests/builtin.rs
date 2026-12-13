@@ -69,3 +69,14 @@ fn refused_as_third_party() {
         assert!(Registry::new().add_json(m, false, RELAY).is_err());
     }
 }
+
+#[test]
+fn flow_graph() {
+    let g = all().graph();
+    assert_eq!(g.consumers("capability:articles"), ["plugin:relay.buffer"]);
+    assert_eq!(g.producers("capability:articles"), ["plugin:relay.devto"]);
+    assert_eq!(g.consumers("capability:plane-items"), ["plugin:relay.devto"]);
+    assert!(g.edges.iter().any(|e| e.from == "capability:plane-items" && e.optional));
+    assert_eq!(g.producers("event:plane:snapshot"), ["plugin:relay.plane"]);
+    assert!(g.nodes.iter().all(|n| !n.missing && n.disabled.is_none()), "{:?}", g.nodes);
+}

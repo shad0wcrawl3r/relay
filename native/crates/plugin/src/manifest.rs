@@ -24,6 +24,12 @@ pub struct Manifest {
     pub provides: Vec<String>,
     #[serde(default)]
     pub requires: Vec<Requirement>,
+    /// Events this plugin sends, such as `plane:snapshot`.
+    #[serde(default)]
+    pub emits: Vec<String>,
+    /// Events from other plugins this plugin reacts to.
+    #[serde(default)]
+    pub listens: Vec<String>,
     #[serde(default)]
     pub contributes: Contributions,
 }
@@ -114,6 +120,17 @@ pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     Some((a, b, c))
 }
 
+/// Whether `e` is a lowercase `area:name` event name.
+fn valid_event(e: &str) -> bool {
+    let ok = |part: &str| {
+        !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    };
+    match e.split_once(':') {
+        Some((area, name)) => ok(area) && name.split(':').all(ok),
+        None => false,
+    }
+}
+
 impl Manifest {
     /// Parse a JSON string into a `Manifest`, returning a descriptive error.
     pub fn parse(json: &str) -> Result<Manifest, String> {
@@ -188,6 +205,13 @@ impl Manifest {
         }
         if !self.services.is_empty() && self.exec.is_none() && !self.legacy_core {
             return Err("services need an exec".to_string());
+        }
+
+        // event names: `area:name`, lowercase
+        for e in self.emits.iter().chain(&self.listens) {
+            if !valid_event(e) {
+                return Err(format!("bad event name {e:?}"));
+            }
         }
 
         // third-party views restriction
@@ -403,5 +427,17 @@ mod tests {
         let m = Manifest::parse(json).unwrap();
         assert_eq!(m.permissions, vec![Permission::LockedData]);
         assert_eq!(Permission::LockedData.as_str(), "locked_data");
+    }
+
+    #[test]
+    fn test_event_names() {
+        let mut m = base();
+        m.emits = vec!["echo:said".into(), "echo:said:twice".into()];
+        m.listens = vec!["plane:snapshot".into()];
+        assert_eq!(m.validate(false, "0.1.0"), Ok(()));
+        for bad in ["said", ":said", "echo:", "Echo:said", "echo:sa id"] {
+            m.emits = vec![bad.into()];
+            assert_eq!(m.validate(false, "0.1.0").unwrap_err(), format!("bad event name {bad:?}"));
+        }
     }
 }
