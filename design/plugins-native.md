@@ -130,8 +130,23 @@ declared, so the connections can be drawn as a produces/consumes flow.
   - plugin → service it serves (the UI calls it);
   - core → API → plugin with that permission.
 - **A capability or event nobody enabled produces is marked missing.**
-- It serializes to JSON for a view. The view itself comes with step 2
-  (Settings → Plugins).
+- It serializes to JSON for a view.
+
+**Settings → Plugins** (2026-12-13, as Ashwin asked) has each plugin's
+on/off switch and an n8n-style flow editor:
+- each plugin is a node: inputs on the left (`requires`, `listens`),
+  outputs on the right (`provides`, `emits`), services in its footer;
+- drag a node by its title, drag the background to pan;
+- drag from a capability output to a matching input to pick which plugin
+  feeds it; click a fed input to unhook it (a required one then turns its
+  plugin off, with the reason);
+- turning a plugin off turns off whatever needs it.
+
+The choices (`Registry::set_choices`: plugins off, links) and node
+positions are saved through `PrefsService.GetPlugins` / `SetPlugins` as
+an opaque JSON object, vault-encrypted by relay-core in
+`plugin-prefs.json`. Core APIs aren't drawn; the list names each
+plugin's.
 
 ## 6. First-party plugins today
 
@@ -151,8 +166,8 @@ declared, so the connections can be drawn as a produces/consumes flow.
    - in the app, the palette built from contributions and calls routed
      through the registry.
 2. **After review:**
-   - the sidebar from contributions;
-   - Settings → Plugins: the list, why one is off, and the flow graph (§5a);
+   - ~~the sidebar from contributions~~ done;
+   - ~~Settings → Plugins: the list, on/off, and the flow editor (§5a)~~ done;
    - settings forms;
    - the core side of the gate's `Vault.`, `Secrets.`, `Ai.`, `Log.` and
      `Notify.` methods (relay-core, until ported).
