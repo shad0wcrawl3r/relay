@@ -73,7 +73,7 @@ pub struct PostsView {
     _subs: Vec<Subscription>,
 }
 
-fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+pub(crate) fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -161,7 +161,7 @@ pub fn shown_rows<'a>(list: &'a Value, filter: Filter, search: &str) -> Vec<&'a 
         .unwrap_or_default()
 }
 
-fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
     let d = div()
         .id(id.into())
         .h(px(30.))

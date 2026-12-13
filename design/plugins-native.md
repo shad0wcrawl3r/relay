@@ -245,7 +245,11 @@ plugin's.
      is in the plugin's own store, the custom app's client ID too (the
      Wails app keeps its own in `config.toml`; its secret is shared).
      relay-core's failed-post watch pauses while the plugin serves Buffer.
-     Planning in Buffer stays in Go with Plane. The native Buffer view is
-     still to come.
+     Planning in Buffer stays in Go with Plane. The native Buffer view
+     (`native/src/buffer_view.rs`) has the sign-in, the account and its
+     organizations, a composer (queue or draft, to picked channels), and
+     Queue, Drafts, Sent, Failed and Ideas lists with delete. Still to come:
+     scheduling at a set time, editing posts, Promote from the editor and
+     the Timeline.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

@@ -5,6 +5,7 @@
 //! description HTML drawn natively. Views not ported yet say which step
 //! brings them. Without relay-core the Plane views show a fixture.
 
+mod buffer_view;
 mod core;
 mod html;
 mod palette;
@@ -133,6 +134,7 @@ pub struct Relay {
     plugin_forms: plugin_settings::Forms,
     /// Posts, once opened.
     posts: Option<posts_view::PostsView>,
+    buffer: Option<buffer_view::BufferView>,
 }
 
 /// Plane data from relay-core, or the fixture without it.
@@ -159,6 +161,7 @@ impl Relay {
             Ok("item") => Route::Attention,
             Ok("settings") => Route::Settings,
             Ok("posts") => Route::Posts,
+            Ok("buffer") => Route::Buffer,
             _ => Route::Terminal,
         };
         let empty = |core, core_error, blocks, loading| PlaneView {
@@ -226,6 +229,7 @@ impl Relay {
             plugin_host: Default::default(),
             plugin_forms: Default::default(),
             posts: None,
+            buffer: None,
         };
         relay.go(route, window, cx);
         // The saved view and sidebar, unless RELAY_SPIKE_TAB picked one.
@@ -369,6 +373,9 @@ impl Relay {
         }
         if self.route == Route::Posts {
             self.load_posts(window, cx);
+        }
+        if self.route == Route::Buffer {
+            self.load_buffer(window, cx);
         }
         self.save_prefs(cx);
         cx.notify();
@@ -694,7 +701,7 @@ impl Relay {
                 None => self.placeholder("Project not found", "a later sync").into_any_element(),
             },
             Route::Posts => self.posts_page(cx),
-            Route::Buffer => self.placeholder("Buffer", "step 6").into_any_element(),
+            Route::Buffer => self.buffer_page(cx),
             Route::Timeline => self.placeholder("Timeline", "step 6").into_any_element(),
             Route::Settings => self.settings_page(cx),
         }
