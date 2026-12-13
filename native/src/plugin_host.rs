@@ -468,7 +468,8 @@ impl Relay {
         cx.spawn(async move |this, cx| {
             while let Ok((name, data)) = events.recv().await {
                 let calls = this
-                    .update(cx, |_, _| {
+                    .update(cx, |this, cx| {
+                        this.plugin_event(&from, &name, &data, cx);
                         let reg = plugins::registry();
                         live()
                             .iter()

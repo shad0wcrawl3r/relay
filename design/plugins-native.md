@@ -252,8 +252,11 @@ plugin's.
      Promote on LinkedIn (`native/src/promote_view.rs`) is there for
      published articles: one channel, queue, a typed local time or draft,
      and Review shows PreviewPromotion's exact text before it goes. Still to
-     come: scheduling at a set time in the Buffer composer, follow-ups and
-     the AI summary in Promote, and editing posts. The Timeline
+     come: follow-ups and the AI summary in Promote, and editing posts.
+     The composer schedules at a typed local time too, and the Buffer
+     plugin's `buffer:failed` (IDs, channel, Buffer's error) becomes a kept
+     toast that opens the Failed tab; `buffer:changed` refreshes the page.
+     The app takes these only from `relay.buffer`. The Timeline
      (`native/src/timeline_view.rs`) shows Buffer posts (Calendar),
      published Dev.to articles and Plane due dates by day, Daily or Weekly;
      steps that follow each other quickly load once, and locked projects

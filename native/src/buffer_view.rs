@@ -7,13 +7,15 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{ClickEvent, Context, Entity, Focusable, SharedString, Subscription, Window, div, prelude::*, px, rgb, rgba};
 use serde_json::{Value, json};
 
 use crate::Relay;
 use crate::posts_view::{button, str_of};
 use crate::theme::{self as t, icon};
+use crate::promote_view::{default_due, parse_due};
 use crate::ui::editor::{EditorEvent, TextEditor};
+use crate::ui::input::{InputEvent, TextInput};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -78,6 +80,9 @@ pub struct BufferView {
     /// Channels the composer sends to.
     pub picked: BTreeSet<String>,
     pub sending: bool,
+    /// The composer sends at a typed time instead of the queue.
+    pub schedule: bool,
+    pub due: Entity<TextInput>,
     /// A post whose Delete was clicked once and awaits the second click.
     pub confirm_delete: Option<String>,
     _subs: Vec<Subscription>,
@@ -116,6 +121,23 @@ pub fn post_when(p: &Value) -> (String, u32) {
     }
 }
 
+/// The toast for newly failed posts: how many, and Buffer's reason for
+/// the first.
+pub fn failed_text(rows: &[Value]) -> String {
+    let n = rows.len();
+    let first = &rows[0];
+    let service = match str_of(first, "channelService") {
+        "linkedin" => "LinkedIn".to_string(),
+        "" => "Buffer".to_string(),
+        s => s.to_string(),
+    };
+    let why = match str_of(first, "error") {
+        "" => String::new(),
+        e => format!(" {service}: {e}"),
+    };
+    if n == 1 { format!("A Buffer post failed.{why}") } else { format!("{n} Buffer posts failed.{why}") }
+}
+
 /// Characters as the composer counts them.
 pub fn char_count(text: &str) -> usize {
     text.trim().chars().count()
@@ -127,10 +149,19 @@ impl Relay {
     pub(crate) fn load_buffer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.is_none() {
             let compose = cx.new(|cx| TextEditor::new("What do you want to share?", cx));
-            let subs = vec![cx.subscribe_in(&compose, window, |this, _, ev: &EditorEvent, window, cx| match ev {
-                EditorEvent::Changed => cx.notify(),
-                EditorEvent::Cancel => this.focus.focus(window, cx),
-            })];
+            let due = cx.new(|cx| TextInput::new("2026-12-14 09:00", cx));
+            let subs = vec![
+                cx.subscribe_in(&compose, window, |this, _, ev: &EditorEvent, window, cx| match ev {
+                    EditorEvent::Changed => cx.notify(),
+                    EditorEvent::Cancel => this.focus.focus(window, cx),
+                }),
+                cx.subscribe_in(&due, window, |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Submit => this.buffer_send("schedule", cx),
+                    InputEvent::Cancel => this.focus.focus(window, cx),
+                    InputEvent::Changed => cx.notify(),
+                    _ => {}
+                }),
+            ];
             self.buffer = Some(BufferView {
                 connected: None,
                 overview: None,
@@ -146,6 +177,8 @@ impl Relay {
                 compose,
                 picked: BTreeSet::new(),
                 sending: false,
+                schedule: false,
+                due,
                 confirm_delete: None,
                 _subs: subs,
             });
@@ -300,6 +333,50 @@ impl Relay {
         .detach();
     }
 
+    /// Events from the Buffer plugin the app shows: failed posts (IDs,
+    /// channel and Buffer's error, never post text) and sign-in changes.
+    /// Only the Buffer plugin's count, whatever another plugin declares.
+    pub(crate) fn plugin_event(&mut self, from: &str, name: &str, data: &Value, cx: &mut Context<Self>) {
+        if from != "relay.buffer" {
+            return;
+        }
+        match name {
+            "buffer:failed" => {
+                let rows = data.as_array().cloned().unwrap_or_default();
+                if rows.is_empty() {
+                    return;
+                }
+                let text = failed_text(&rows);
+                let life = self.toasts.alert(text, crate::toast::Action::ShowBufferFailed, std::time::Instant::now());
+                self.expire_toasts(life, cx);
+                if let Some(v) = self.buffer.as_mut() {
+                    v.failed += rows.len();
+                    if v.tab == Tab::Failed {
+                        self.buffer_list(false, cx);
+                    }
+                }
+                cx.notify();
+            }
+            "buffer:changed" => {
+                if let Some(v) = self.buffer.as_mut()
+                    && data["connected"] == false
+                {
+                    v.overview = None;
+                    v.list = None;
+                    v.connected = Some(false);
+                }
+                if self.buffer.is_some() {
+                    self.buffer_refresh(cx);
+                }
+                if let Some(t) = self.timeline.as_mut() {
+                    t.buffer = None;
+                }
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
     /// Opens Buffer on a tab, e.g. from the Timeline. A view still loading
     /// lists that tab once its overview arrives.
     pub(crate) fn show_buffer_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -420,9 +497,18 @@ impl Relay {
         if text.is_empty() || v.picked.is_empty() || v.sending {
             return;
         }
+        let mut args = json!({"channelIds": v.picked.iter().cloned().collect::<Vec<_>>(), "text": text, "timing": timing});
+        if timing == "schedule" {
+            match parse_due(v.due.read(cx).text(), &jiff::tz::TimeZone::system(), jiff::Timestamp::now()) {
+                Ok(at) => args["dueAt"] = json!(at.to_string()),
+                Err(e) => {
+                    self.toast(e, true, false, cx);
+                    return;
+                }
+            }
+        }
         v.sending = true;
-        let channels: Vec<String> = v.picked.iter().cloned().collect();
-        let call = core.call("BufferService.Compose", vec![json!({"channelIds": channels, "text": text, "timing": timing})]);
+        let call = core.call("BufferService.Compose", vec![args]);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = call.await;
@@ -439,7 +525,11 @@ impl Relay {
                             if let Some(v) = this.buffer.as_ref() {
                                 v.compose.update(cx, |e, cx| e.set_text("", cx));
                             }
-                            let what = if timing == "draft" { "Saved as a draft" } else { "Added to the queue" };
+                            let what = match timing {
+                                "draft" => "Saved as a draft",
+                                "schedule" => "Scheduled",
+                                _ => "Added to the queue",
+                            };
                             this.toast(format!("{what} on {ok} channel{}", if ok == 1 { "" } else { "s" }), false, false, cx);
                         } else {
                             // Keep the text, so the user can retry the rest.
@@ -657,16 +747,47 @@ impl Relay {
                         if v.picked.len() == 1 { "" } else { "s" }
                     )))
                     .child(
+                        button("buffer-pick-time", if v.schedule { "Use the queue" } else { "Pick a time" }, false).on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                if let Some(v) = this.buffer.as_mut() {
+                                    v.schedule = !v.schedule;
+                                    if v.schedule {
+                                        let due = v.due.clone();
+                                        if due.read(cx).text().trim().is_empty() {
+                                            due.update(cx, |i, cx| i.set_text(default_due(&jiff::Zoned::now()), cx));
+                                        }
+                                        due.read(cx).focus_handle(cx).focus(window, cx);
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
                         button("buffer-draft", "Save as draft", false)
                             .when(!ready, |d| d.opacity(0.5))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buffer_send("draft", cx))),
                     )
-                    .child(
+                    .child(if v.schedule {
+                        button("buffer-schedule", if v.sending { "Sending…" } else { "Schedule" }, true)
+                            .when(!ready, |d| d.opacity(0.5))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buffer_send("schedule", cx)))
+                    } else {
                         button("buffer-queue", if v.sending { "Sending…" } else { "Add to queue" }, true)
                             .when(!ready, |d| d.opacity(0.5))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buffer_send("queue", cx))),
-                    ),
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buffer_send("queue", cx)))
+                    }),
             )
+            .when(v.schedule, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().w(px(180.)).px(px(10.)).py(px(6.)).rounded(px(t::R_BUTTON)).border_1().border_color(rgb(t::BORDER)).bg(rgb(t::BG)).child(v.due.clone()))
+                        .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("Local time, YYYY-MM-DD HH:MM")),
+                )
+            })
     }
 
     fn buffer_tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -813,6 +934,14 @@ fn centered(child: impl IntoElement) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_posts_toast() {
+        let one = vec![json!({"id": "p1", "channelService": "linkedin", "error": "Token expired"})];
+        assert_eq!(failed_text(&one), "A Buffer post failed. LinkedIn: Token expired");
+        let two = vec![json!({"id": "p1", "channelService": "mastodon"}), json!({"id": "p2"})];
+        assert_eq!(failed_text(&two), "2 Buffer posts failed.");
+    }
 
     #[test]
     fn rows_say_when() {

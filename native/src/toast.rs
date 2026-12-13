@@ -16,6 +16,8 @@ pub enum Action {
     RestartPlugin(String),
     /// Opens a link in the browser (an article on Dev.to).
     OpenUrl(String),
+    /// Opens Buffer on its Failed tab.
+    ShowBufferFailed,
 }
 
 impl Action {
@@ -23,6 +25,7 @@ impl Action {
         match self {
             Action::RestartPlugin(_) => "Restart",
             Action::OpenUrl(_) => "Open in browser",
+            Action::ShowBufferFailed => "Show",
         }
     }
 }
@@ -74,6 +77,19 @@ impl Toasts {
         self.next += 1;
         self.shown.push(Toast { id: self.next, text: text.into(), error: false, until: now + INFO_FOR * 2, action: Some(action) });
         INFO_FOR * 2
+    }
+
+    /// An error with a button, kept in the inbox; one per action, so a
+    /// newer one replaces it.
+    pub fn alert(&mut self, text: impl Into<String>, action: Action, now: Instant) -> Duration {
+        self.shown.retain(|t| t.action.as_ref() != Some(&action));
+        self.next += 1;
+        let t = Toast { id: self.next, text: text.into(), error: true, until: now + ERROR_FOR, action: Some(action) };
+        self.inbox.insert(0, t.clone());
+        self.inbox.truncate(INBOX_MAX);
+        self.unread += 1;
+        self.shown.push(t);
+        ERROR_FOR
     }
 
     /// Drops the question with this action, once it's been answered elsewhere.

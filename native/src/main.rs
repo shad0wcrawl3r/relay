@@ -444,6 +444,11 @@ impl Relay {
     /// Shows a toast; see toast::Toasts::push for `keep`.
     fn toast(&mut self, text: impl Into<String>, error: bool, keep: bool, cx: &mut Context<Self>) {
         let life = self.toasts.push(text, error, keep, Instant::now());
+        self.expire_toasts(life, cx);
+    }
+
+    /// Removes toasts once `life` has passed.
+    fn expire_toasts(&mut self, life: std::time::Duration, cx: &mut Context<Self>) {
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(life).await;
@@ -720,10 +725,14 @@ impl Relay {
         }
     }
 
-    fn toast_action(&mut self, action: toast::Action, cx: &mut Context<Self>) {
+    fn toast_action(&mut self, action: toast::Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             toast::Action::RestartPlugin(id) => self.restart_plugin(&id, cx),
             toast::Action::OpenUrl(url) => cx.open_url(&url),
+            toast::Action::ShowBufferFailed => {
+                self.go(Route::Buffer, window, cx);
+                self.show_buffer_tab(buffer_view::Tab::Failed, cx);
+            }
         }
     }
 
@@ -762,9 +771,9 @@ impl Relay {
                                 .bg(rgb(t::NAV_ACTIVE))
                                 .hover(|d| d.bg(rgb(t::NAV_HOVER)))
                                 .child(action.label())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.toasts.dismiss(id);
-                                    this.toast_action(action.clone(), cx);
+                                    this.toast_action(action.clone(), window, cx);
                                 })),
                         )
                     })
