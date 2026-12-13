@@ -6,7 +6,8 @@
   "min_relay": "0.0.0",
   "legacy_core": true,
   "services": [
-    "PlaneService"
+    "PlaneService",
+    "ShipLogService"
   ],
   "permissions": [
     "vault",

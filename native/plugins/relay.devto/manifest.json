@@ -6,8 +6,7 @@
   "min_relay": "0.0.0",
   "legacy_core": true,
   "services": [
-    "PostService",
-    "ShipLogService"
+    "PostService"
   ],
   "permissions": [
     "vault",

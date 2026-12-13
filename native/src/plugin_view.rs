@@ -656,7 +656,7 @@ mod tests {
         assert!(node(&n, "relay.terminal").y >= plane.y + plane.height());
         assert_eq!(devto.inputs[0], PortRow { name: "plane-items".into(), kind: NodeKind::Capability, optional: true });
         assert_eq!(devto.outputs[0].name, "articles");
-        assert_eq!(plane.services, ["PlaneService"]);
+        assert_eq!(plane.services, ["PlaneService", "ShipLogService"]);
     }
 
     #[test]

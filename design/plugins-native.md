@@ -152,8 +152,8 @@ plugin's.
 
 | Plugin | Services | Notes |
 |---|---|---|
-| `relay.plane` | `PlaneService` | provides `plane-items` |
-| `relay.devto` | `PostService`, `ShipLogService` | provides `articles`; requires `plane-items` (optional) |
+| `relay.plane` | `PlaneService`, `ShipLogService` | provides `plane-items` |
+| `relay.devto` | `PostService` | provides `articles`; requires `plane-items` (optional) |
 | `relay.buffer` | `BufferService` | requires `articles` |
 | `relay.terminal` | none | Contributions only. Its shells live in `relay-term-host`, which outlives the UI on purpose, an exception to PS-6. |
 
@@ -187,8 +187,8 @@ plugin's.
    Dev.to goes first (decided by Ashwin, 2026-12-13), with the native
    Posts editor:
    - **A plugin process**, `relay-devto` (`native/crates/devto`), serving
-     PostService and ShipLogService with the same method names and JSON as
-     Go, so the UI's calls don't change. The manifest stays `legacy_core`
+     PostService with the same method names and JSON as Go, so the UI's
+     calls don't change. The manifest stays `legacy_core`
      until the plugin, the editor and the Go callbacks are all done, then
      it switches to `exec` in one change.
    - **Shared data while the Wails app exists:** built-in plugins may
@@ -201,5 +201,10 @@ plugin's.
      need posts (article links, recording promotions, a post's text). In
      the native app relay-core asks the app, which calls the plugin, and
      the reply comes back; the Wails build keeps Go's PostService.
+   - **Ship moved to `relay.plane`** (2026-12-13). It reads finished Plane
+     items and leaves out lockable projects and modules, using module data
+     and the `[privacy] LOCKED` list that only relay-core has. It stays in
+     Go and ports with Plane. Its drafts are ordinary files in the shared
+     posts folder, which the Dev.to plugin lists like any other post.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.
