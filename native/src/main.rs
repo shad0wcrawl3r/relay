@@ -117,6 +117,13 @@ pub struct Relay {
     /// The Settings form, once loaded.
     settings: Option<settings::SettingsView>,
     settings_loading: bool,
+    /// The Settings section shown (settings::SETTINGS_TABS).
+    settings_tab: &'static str,
+    /// Plugins turned off, their links and the flow editor's layout; None
+    /// until the saved state has loaded, so a launch can't overwrite it.
+    plugin_state: Option<plugins::State>,
+    /// The flow editor's drag.
+    flow: plugin_view::Editor,
 }
 
 /// Plane data from relay-core, or the fixture without it.
@@ -203,6 +210,9 @@ impl Relay {
             saved: None,
             settings: None,
             settings_loading: false,
+            settings_tab: settings::SETTINGS_TABS[0],
+            plugin_state: None,
+            flow: Default::default(),
         };
         relay.go(route, window, cx);
         // The saved view and sidebar, unless RELAY_SPIKE_TAB picked one.
@@ -225,6 +235,30 @@ impl Relay {
                 .ok();
             })
             .detach();
+        }
+        // The plugins turned off and how they're linked. Without relay-core
+        // nothing is saved, so choices last for this launch only.
+        match relay.plane.core.clone() {
+            Some(core) => {
+                let get = core.get::<plugins::State>("PrefsService.GetPlugins", vec![]);
+                cx.spawn(async move |this, cx| {
+                    let state = get.await.unwrap_or_default();
+                    this.update(cx, |this, cx| {
+                        plugins::apply(&state.choices);
+                        this.plugin_state = Some(state);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            None => relay.plugin_state = Some(Default::default()),
+        }
+        // RELAY_SPIKE_SETTINGS=Plugins opens that Settings section (for screenshots).
+        if let Ok(tab) = std::env::var("RELAY_SPIKE_SETTINGS")
+            && let Some(t) = settings::SETTINGS_TABS.iter().find(|t| **t == tab)
+        {
+            relay.settings_tab = t;
         }
         // RELAY_SPIKE_PALETTE=1 opens ⌘K at launch (for screenshots).
         if std::env::var_os("RELAY_SPIKE_PALETTE").is_some() {

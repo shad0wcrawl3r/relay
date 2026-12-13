@@ -4,7 +4,7 @@
 //! own pieces move (they need dialogs, the browser and the keychain flows).
 //! Save sends the whole form back, secrets blank, which Go reads as "keep".
 
-use gpui::{ClickEvent, Context, Entity, Subscription, Window, div, prelude::*, px, rgb};
+use gpui::{ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px, rgb};
 use serde_json::{Value, json};
 
 use crate::theme as t;
@@ -26,6 +26,10 @@ pub struct Field {
     pub kind: Kind,
     pub input: Entity<TextInput>,
 }
+
+/// Settings' sections, in the order the left list shows them. Sign-ins,
+/// keys, AI and logs are still in the Relay app; they move here with their views.
+pub const SETTINGS_TABS: [&str; 6] = ["Plane", "Agent", "Privacy", "Terminal", "Plugins", "Storage"];
 
 pub const FIELDS: &[(&str, &str, &str, &str, Kind)] = &[
     ("syncInterval", "Plane", "Sync every", "Seconds between Plane syncs (minimum 30). Plane rate-limits API calls.", Kind::Number(30)),
@@ -240,32 +244,71 @@ impl Relay {
             .child(div().flex_1().min_w_0().child(control))
     }
 
-    pub(crate) fn section_title(title: &str) -> gpui::Div {
-        div().pt(px(18.)).pb(px(4.)).border_b_1().border_color(rgb(t::BORDER)).text_color(rgb(t::TEXT_STRONG)).child(title.to_string())
+    /// Settings, one section at a time, picked on the left.
+    pub(crate) fn settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let tab = self.settings_tab;
+        let nav = div().w(px(170.)).flex_none().flex().flex_col().gap(px(2.)).pt(px(28.)).px(px(12.)).children(
+            SETTINGS_TABS.iter().map(|&name| {
+                let active = name == tab;
+                div()
+                    .id(SharedString::from(format!("settings-tab-{name}")))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(t::R_BUTTON))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(rgb(t::NAV_ACTIVE)).text_color(rgb(t::TEXT_STRONG)))
+                    .when(!active, |d| d.text_color(rgb(t::TEXT_MUTED)).hover(|d| d.bg(rgb(t::NAV_HOVER)).text_color(rgb(t::TEXT_STRONG))))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.settings_tab = name;
+                        cx.notify();
+                    }))
+            }),
+        );
+        let (body, wide) = match tab {
+            "Plugins" => (self.plugins_page(cx), true),
+            "Storage" => (self.storage_section(), false),
+            _ => (self.form_section(tab, cx), false),
+        };
+        div()
+            .id("settings")
+            .size_full()
+            .flex()
+            .child(nav)
+            .child(
+                div().id("settings-body").flex_1().min_w_0().h_full().overflow_y_scroll().p(px(28.)).child(
+                    div()
+                        .when(!wide, |d| d.max_w(px(760.)))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(div().text_size(px(20.)).text_color(rgb(t::TEXT_STRONG)).child(tab))
+                        .child(body),
+                ),
+            )
+            .into_any_element()
     }
 
-    pub(crate) fn settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(s) = &self.settings else {
-            let msg = if self.plane.core.is_none() { "Settings need relay-core." } else { "Loading…" };
-            return div().p(px(28.)).text_color(rgb(t::TEXT_DIM)).child(msg).into_any_element();
-        };
+    fn not_loaded(&self) -> gpui::AnyElement {
+        let msg = if self.plane.core.is_none() { "Settings need relay-core." } else { "Loading…" };
+        div().pt(px(12.)).text_color(rgb(t::TEXT_DIM)).child(msg).into_any_element()
+    }
+
+    /// A section of the form: its fields, and Save.
+    fn form_section(&self, tab: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(s) = &self.settings else { return self.not_loaded() };
         let get = |k: &str| as_text(s.saved.get(k).unwrap_or(&Value::Null));
-        let connected = s.saved.get("planeConnected").and_then(Value::as_bool).unwrap_or(false);
         let mut body = div().flex().flex_col();
-        let mut section = "";
-        for f in &s.fields {
-            if f.section != section {
-                section = f.section;
-                body = body.child(Self::section_title(section));
-                if section == "Plane" {
-                    let conn = if connected {
-                        format!("Connected to {}", get("connectedSlug"))
-                    } else {
-                        "Not connected. Connect in the Relay app for now.".to_string()
-                    };
-                    body = body.child(Self::row("Connection", "Signing in and out moves here later.", div().text_color(rgb(t::TEXT_MUTED)).child(conn)));
-                }
-            }
+        if tab == "Plane" {
+            let connected = s.saved.get("planeConnected").and_then(Value::as_bool).unwrap_or(false);
+            let conn = if connected {
+                format!("Connected to {}", get("connectedSlug"))
+            } else {
+                "Not connected. Connect in the Relay app for now.".to_string()
+            };
+            body = body.child(Self::row("Connection", "Signing in and out moves here later.", div().text_color(rgb(t::TEXT_MUTED)).child(conn)));
+        }
+        for f in s.fields.iter().filter(|f| f.section == tab) {
             let input = div()
                 .px(px(10.))
                 .py(px(7.))
@@ -276,42 +319,30 @@ impl Relay {
                 .child(f.input.clone());
             body = body.child(Self::row(f.label, f.hint, input));
         }
-        let has_conf = !s.tmux_conf.is_empty();
-        let tmux_hint = if has_conf {
-            format!("Reads the prefix and bindings from {} on top of tmux's defaults.", s.tmux_conf)
-        } else {
-            "No tmux config found (~/.tmux.conf or ~/.config/tmux/tmux.conf). Relay uses tmux's default keys.".to_string()
-        };
-        let tmux_box = checkbox("tmux-keys", "Use my tmux config", s.tmux_keys, has_conf).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            if let Some(s) = this.settings.as_mut().filter(|_| has_conf) {
-                s.tmux_keys = !s.tmux_keys;
-                cx.notify();
-            }
-        }));
-        body = body.child(Self::row("tmux keybindings", tmux_hint, tmux_box));
-        let close = checkbox("close-on-exit", "Close a session when its shell exits", s.close_on_exit, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            if let Some(s) = this.settings.as_mut() {
-                s.close_on_exit = !s.close_on_exit;
-                cx.notify();
-            }
-        }));
-        body = body.child(Self::row(
-            "When a shell exits",
-            "Off keeps the session and its output until you close it. A shell that crashes is always kept.".to_string(),
-            close,
-        ));
-
-        body = body.child(self.plugins_section());
-
-        body = body.child(Self::section_title("Storage"));
-        body = body.child(Self::row("Config file", "Settings live here; secrets are in the keychain.", div().text_color(rgb(t::TEXT_MUTED)).child(get("configPath"))));
-        body = body.child(Self::row("Posts", "Your Dev.to drafts, as markdown files.", div().text_color(rgb(t::TEXT_MUTED)).child(get("postsDir"))));
-        let secrets = get("secretsFile");
-        if !secrets.is_empty() {
+        if tab == "Terminal" {
+            let has_conf = !s.tmux_conf.is_empty();
+            let tmux_hint = if has_conf {
+                format!("Reads the prefix and bindings from {} on top of tmux's defaults.", s.tmux_conf)
+            } else {
+                "No tmux config found (~/.tmux.conf or ~/.config/tmux/tmux.conf). Relay uses tmux's default keys.".to_string()
+            };
+            let tmux_box = checkbox("tmux-keys", "Use my tmux config", s.tmux_keys, has_conf).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(s) = this.settings.as_mut().filter(|_| has_conf) {
+                    s.tmux_keys = !s.tmux_keys;
+                    cx.notify();
+                }
+            }));
+            body = body.child(Self::row("tmux keybindings", tmux_hint, tmux_box));
+            let close = checkbox("close-on-exit", "Close a session when its shell exits", s.close_on_exit, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(s) = this.settings.as_mut() {
+                    s.close_on_exit = !s.close_on_exit;
+                    cx.notify();
+                }
+            }));
             body = body.child(Self::row(
-                "Secrets file",
-                "No keychain here, so secrets are in this file (readable only by you).",
-                div().text_color(rgb(t::WARN)).child(secrets),
+                "When a shell exits",
+                "Off keeps the session and its output until you close it. A shell that crashes is always kept.".to_string(),
+                close,
             ));
         }
 
@@ -329,34 +360,36 @@ impl Relay {
                     this.save_settings(window, cx);
                 }
             }));
+        body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .pt(px(18.))
+                .child(save)
+                .when(dirty, |d| d.child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("Saves changes in every section.")))
+                .when_some(s.error.clone(), |d, e| d.child(div().text_color(rgb(t::DANGER)).child(e))),
+        )
+        .into_any_element()
+    }
 
-        div()
-            .id("settings")
-            .size_full()
-            .overflow_y_scroll()
-            .p(px(28.))
-            .child(
-                div()
-                    .max_w(px(760.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_size(px(20.)).text_color(rgb(t::TEXT_STRONG)).child("Settings"))
-                    .child(div().text_color(rgb(t::TEXT_DIM)).child(
-                        "Sign-ins, keys, AI, privacy picks and logs are still in the Relay app; they move here with their views.",
-                    ))
-                    .child(body)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .pt(px(18.))
-                            .child(save)
-                            .when_some(s.error.clone(), |d, e| d.child(div().text_color(rgb(t::DANGER)).child(e))),
-                    ),
-            )
-            .into_any_element()
+    fn storage_section(&self) -> gpui::AnyElement {
+        let Some(s) = &self.settings else { return self.not_loaded() };
+        let get = |k: &str| as_text(s.saved.get(k).unwrap_or(&Value::Null));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .child(Self::row("Config file", "Settings live here; secrets are in the keychain.", div().text_color(rgb(t::TEXT_MUTED)).child(get("configPath"))))
+            .child(Self::row("Posts", "Your Dev.to drafts, as markdown files.", div().text_color(rgb(t::TEXT_MUTED)).child(get("postsDir"))));
+        let secrets = get("secretsFile");
+        if !secrets.is_empty() {
+            body = body.child(Self::row(
+                "Secrets file",
+                "No keychain here, so secrets are in this file (readable only by you).",
+                div().text_color(rgb(t::WARN)).child(secrets),
+            ));
+        }
+        body.into_any_element()
     }
 }
 

@@ -32,13 +32,16 @@ var uiRoutes = map[string]bool{"attention": true, "project": true, "editor": tru
 type PrefsService struct {
 	projects func() []plane.Project
 	path     string
-	mu       sync.Mutex
+	// pluginsPath holds the native app's plugin state (pluginprefs.go).
+	pluginsPath string
+	mu          sync.Mutex
 }
 
 func newPrefsService(ps *PlaneService) *PrefsService {
 	return &PrefsService{
-		projects: func() []plane.Project { return ps.client.Last().Projects },
-		path:     filepath.Join(config.AppDir(), "ui-prefs.json"),
+		projects:    func() []plane.Project { return ps.client.Last().Projects },
+		path:        filepath.Join(config.AppDir(), "ui-prefs.json"),
+		pluginsPath: filepath.Join(config.AppDir(), "plugin-prefs.json"),
 	}
 }
 

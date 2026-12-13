@@ -105,7 +105,56 @@ impl Builder {
     }
 }
 
+/// A live link between two plugins, for the flow editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Flow {
+    /// The producing plugin's id.
+    pub from: String,
+    /// The consuming plugin's id.
+    pub to: String,
+    /// Capability or Event.
+    pub kind: NodeKind,
+    /// The capability or event name.
+    pub name: String,
+    pub optional: bool,
+}
+
 impl Registry {
+    /// The links in use: each enabled consumer's capabilities from the
+    /// plugin that feeds them, and each event from every enabled emitter
+    /// to every enabled listener.
+    pub fn flows(&self) -> Vec<Flow> {
+        let mut out = vec![];
+        let on = || self.plugins().iter().filter(|p| p.disabled.is_none());
+        for c in on() {
+            for r in &c.manifest.requires {
+                if let Some(p) = self.supplier(&c.manifest.id, &r.capability) {
+                    out.push(Flow {
+                        from: p.manifest.id.clone(),
+                        to: c.manifest.id.clone(),
+                        kind: NodeKind::Capability,
+                        name: r.capability.clone(),
+                        optional: r.optional,
+                    });
+                }
+            }
+        }
+        for e in on() {
+            for ev in &e.manifest.emits {
+                for l in on().filter(|l| l.manifest.id != e.manifest.id && l.manifest.listens.contains(ev)) {
+                    out.push(Flow {
+                        from: e.manifest.id.clone(),
+                        to: l.manifest.id.clone(),
+                        kind: NodeKind::Event,
+                        name: ev.clone(),
+                        optional: false,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// What each plugin produces and consumes.
     ///
     /// Disabled plugins stay in the graph, marked, with their edges, so the
@@ -249,5 +298,32 @@ mod tests {
         }
         let ids: Vec<String> = r.graph().nodes.into_iter().filter(|n| n.kind == NodeKind::Plugin).map(|n| n.id).collect();
         assert_eq!(ids, ["plugin:z.last", "plugin:a.first"]);
+    }
+
+    #[test]
+    fn flows_follow_links_and_events() {
+        let mut r = registry(&[
+            r#""provides":["articles"],"emits":["a:said"]"#,
+            r#""provides":["articles"]"#,
+            r#""requires":[{"capability":"articles","optional":true}],"listens":["a:said"]"#,
+        ]);
+        let f = r.flows();
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].from.as_str(), f[0].to.as_str(), f[0].name.as_str(), f[0].optional), ("a.p0", "a.p2", "articles", true));
+        assert_eq!((f[1].from.as_str(), f[1].kind), ("a.p0", NodeKind::Event));
+
+        let mut c = crate::registry::Choices::default();
+        c.set_link("a.p2", "articles", Some("a.p1"));
+        r.set_choices(c);
+        r.resolve();
+        assert_eq!(r.flows()[0].from, "a.p1");
+
+        let mut c = crate::registry::Choices::default();
+        c.off.insert("a.p0".into());
+        r.set_choices(c);
+        r.resolve();
+        let f = r.flows();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].from, "a.p1");
     }
 }

@@ -1,8 +1,14 @@
-//! The plugins the app ships with (design/plugins-native.md §6), loaded once.
+//! The plugins the app ships with (design/plugins-native.md §6), and what
+//! the user chose: which are off and how they're linked. The choices and
+//! the flow editor's layout are saved through PrefsService.GetPlugins /
+//! SetPlugins (vault-encrypted by relay-core).
 
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::{OnceLock, RwLock, RwLockReadGuard};
 
-use relay_plugin::registry::{Registry, Route as PluginRoute};
+use relay_plugin::manifest::Command;
+use relay_plugin::registry::{Choices, Registry, Route as PluginRoute};
+use serde::{Deserialize, Serialize};
 
 use crate::Route;
 
@@ -17,9 +23,21 @@ const BUILTIN: [&str; 4] = [
 /// The app's version, which manifests' min_relay is compared with.
 pub const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub fn registry() -> &'static Registry {
-    static REG: OnceLock<Registry> = OnceLock::new();
-    REG.get_or_init(|| {
+/// What's saved: the choices, and where each node sits in the flow editor.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    #[serde(flatten)]
+    pub choices: Choices,
+    /// Plugin id → the node's top-left corner in the editor.
+    pub positions: BTreeMap<String, [f32; 2]>,
+}
+
+/// The built-ins as loaded, before any choice: manifests never change after,
+/// so their text can be borrowed for the app's lifetime.
+fn base() -> &'static Registry {
+    static BASE: OnceLock<Registry> = OnceLock::new();
+    BASE.get_or_init(|| {
         let mut reg = Registry::new();
         for json in BUILTIN {
             // A built-in that doesn't load is a bug, caught by the tests below.
@@ -28,6 +46,33 @@ pub fn registry() -> &'static Registry {
         reg.resolve();
         reg
     })
+}
+
+fn live() -> &'static RwLock<Registry> {
+    static LIVE: OnceLock<RwLock<Registry>> = OnceLock::new();
+    LIVE.get_or_init(|| RwLock::new(base().clone()))
+}
+
+/// The plugins with the user's choices applied.
+pub fn registry() -> RwLockReadGuard<'static, Registry> {
+    live().read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Applies new choices: turned-off plugins and links.
+pub fn apply(choices: &Choices) {
+    let mut reg = live().write().unwrap_or_else(|e| e.into_inner());
+    reg.set_choices(choices.clone());
+    reg.resolve();
+}
+
+/// Commands of the enabled plugins, in load order.
+pub fn commands() -> Vec<&'static Command> {
+    base()
+        .plugins()
+        .iter()
+        .filter(|p| enabled(&p.manifest.id))
+        .flat_map(|p| p.manifest.contributes.commands.iter())
+        .collect()
 }
 
 /// Whether a built-in plugin is loaded and on.
@@ -63,8 +108,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn state_round_trips_flat() {
+        let mut st = State::default();
+        st.choices.off.insert("relay.buffer".into());
+        st.choices.set_link("relay.buffer", "articles", None);
+        st.positions.insert("relay.plane".into(), [10., 20.]);
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["off"][0], "relay.buffer");
+        assert_eq!(serde_json::from_value::<State>(v).unwrap(), st);
+        assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
+    }
+
+    #[test]
     fn every_builtin_loads_enabled() {
-        let plugins = registry().plugins();
+        let reg = registry();
+        let plugins = reg.plugins();
         assert_eq!(plugins.len(), 4);
         for p in plugins {
             assert_eq!(p.disabled, None, "{} is off", p.manifest.id);

@@ -116,13 +116,7 @@ pub fn choices(snap: &plane::Snapshot, text: &str, target: Option<&str>) -> Vec<
     }
     const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
     // The built-in plugins' commands, in load order.
-    let commands = || {
-        plugins::registry()
-            .plugins()
-            .iter()
-            .filter(|p| p.disabled.is_none())
-            .flat_map(|p| p.manifest.contributes.commands.iter())
-    };
+    let commands = || plugins::commands().into_iter();
     let keys = |c: &'static Command| c.keys.as_deref().unwrap_or("");
     let mut nav = vec![];
     if plane_on {

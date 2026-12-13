@@ -3,7 +3,10 @@
 //! It loads manifests, resolves capabilities, routes methods to whoever
 //! serves them, and merges the plugins' UI contributions.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::manifest::{Command, Manifest, SidebarEntry};
 
@@ -51,6 +54,40 @@ pub enum Route {
 #[derive(Debug, Default, Clone)]
 pub struct Registry {
     plugins: Vec<Loaded>,
+    choices: Choices,
+}
+
+/// What the user picked: plugins turned off, and links between plugins.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choices {
+    /// Plugin ids turned off.
+    pub off: BTreeSet<String>,
+    /// Which plugin feeds a consumer's capability. Without a link, the
+    /// first enabled provider does.
+    pub links: Vec<Link>,
+}
+
+/// A consumer's capability, fed by one provider or unhooked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub consumer: String,
+    pub capability: String,
+    /// None: unhooked, so nothing feeds it.
+    pub provider: Option<String>,
+}
+
+impl Choices {
+    /// The link the user drew or removed for this consumer's capability.
+    pub fn link(&self, consumer: &str, capability: &str) -> Option<&Link> {
+        self.links.iter().find(|l| l.consumer == consumer && l.capability == capability)
+    }
+
+    /// Sets this consumer's capability to `provider` (None to unhook).
+    pub fn set_link(&mut self, consumer: &str, capability: &str, provider: Option<&str>) {
+        self.links.retain(|l| !(l.consumer == consumer && l.capability == capability));
+        self.links.push(Link { consumer: consumer.into(), capability: capability.into(), provider: provider.map(Into::into) });
+    }
 }
 
 impl Registry {
@@ -107,10 +144,20 @@ impl Registry {
         errors
     }
 
-    /// Turns off every plugin whose required capabilities no other enabled plugin provides.
+    /// Replaces the user's choices. Call `resolve` after.
+    pub fn set_choices(&mut self, choices: Choices) {
+        self.choices = choices;
+    }
+
+    pub fn choices(&self) -> &Choices {
+        &self.choices
+    }
+
+    /// Turns off the plugins the user turned off, then every plugin whose
+    /// required capabilities nothing enabled feeds.
     pub fn resolve(&mut self) {
         for p in &mut self.plugins {
-            p.disabled = None;
+            p.disabled = self.choices.off.contains(&p.manifest.id).then(|| "turned off".to_string());
         }
         loop {
             let mut changed = false;
@@ -118,13 +165,14 @@ impl Registry {
                 if !self.plugins[i].enabled() {
                     continue;
                 }
-                let missing = self.plugins[i].manifest.requires.iter().filter(|r| !r.optional).find(|r| {
-                    !self.plugins.iter().enumerate().any(|(j, other)| {
-                        j != i && other.enabled() && other.manifest.provides.contains(&r.capability)
-                    })
-                });
-                if let Some(r) = missing {
-                    self.plugins[i].disabled = Some(format!("needs {}, which no plugin provides", r.capability));
+                let missing = self.plugins[i]
+                    .manifest
+                    .requires
+                    .iter()
+                    .filter(|r| !r.optional)
+                    .find_map(|r| self.supplier_index(i, &r.capability).err());
+                if let Some(reason) = missing {
+                    self.plugins[i].disabled = Some(reason);
                     changed = true;
                 }
             }
@@ -132,6 +180,38 @@ impl Registry {
                 break;
             }
         }
+    }
+
+    /// The enabled plugin that feeds plugin `i`'s capability, or why none does.
+    fn supplier_index(&self, i: usize, cap: &str) -> Result<usize, String> {
+        let consumer = &self.plugins[i].manifest.id;
+        let provides = |j: usize| j != i && self.plugins[j].manifest.provides.iter().any(|c| c == cap);
+        match self.choices.link(consumer, cap) {
+            Some(Link { provider: None, .. }) => return Err(format!("needs {cap}, which is unhooked")),
+            Some(Link { provider: Some(p), .. }) => {
+                // A link to a plugin that's gone or no longer provides it is ignored.
+                if let Some(j) = self.plugins.iter().position(|o| &o.manifest.id == p).filter(|&j| provides(j)) {
+                    return if self.plugins[j].enabled() { Ok(j) } else { Err(format!("needs {cap} from {p}, which is off")) };
+                }
+            }
+            None => {}
+        }
+        (0..self.plugins.len())
+            .find(|&j| provides(j) && self.plugins[j].enabled())
+            .ok_or_else(|| format!("needs {cap}, which no plugin provides"))
+    }
+
+    /// The plugin that feeds a consumer's capability, if any.
+    pub fn supplier(&self, consumer: &str, capability: &str) -> Option<&Loaded> {
+        let i = self.plugins.iter().position(|p| p.manifest.id == consumer)?;
+        self.supplier_index(i, capability).ok().map(|j| &self.plugins[j])
+    }
+
+    /// Whether `provider` may feed `consumer`'s capability.
+    pub fn can_link(&self, provider: &str, consumer: &str, capability: &str) -> bool {
+        provider != consumer
+            && self.get(provider).is_some_and(|p| p.manifest.provides.iter().any(|c| c == capability))
+            && self.get(consumer).is_some_and(|c| c.manifest.requires.iter().any(|r| r.capability == capability))
     }
 
     pub fn plugins(&self) -> &[Loaded] {
@@ -332,5 +412,89 @@ mod tests {
         assert!(!good.builtin);
         assert_eq!(good.dir.as_deref(), Some(dir.join("good").as_path()));
         assert!(r.load_dir(&dir, V).is_empty());
+    }
+
+    fn choices(off: &[&str], links: &[(&str, &str, Option<&str>)]) -> Choices {
+        let mut c = Choices { off: off.iter().map(|s| s.to_string()).collect(), links: vec![] };
+        for (consumer, cap, provider) in links {
+            c.set_link(consumer, cap, *provider);
+        }
+        c
+    }
+
+    fn two_providers() -> Registry {
+        let mut r = Registry::new();
+        add(&mut r, "a.one", r#""provides":["articles"]"#).unwrap();
+        add(&mut r, "a.two", r#""provides":["articles"]"#).unwrap();
+        add(&mut r, "a.use", r#""requires":[{"capability":"articles"}]"#).unwrap();
+        r.resolve();
+        r
+    }
+
+    #[test]
+    fn turned_off_plugins_and_their_dependents() {
+        let mut r = Registry::new();
+        add(&mut r, "a.a", r#""provides":["articles"]"#).unwrap();
+        add(&mut r, "a.b", r#""requires":[{"capability":"articles"}]"#).unwrap();
+        r.set_choices(choices(&["a.a"], &[]));
+        r.resolve();
+        assert_eq!(r.get("a.a").unwrap().disabled.as_deref(), Some("turned off"));
+        assert_eq!(r.get("a.b").unwrap().disabled.as_deref(), Some("needs articles, which no plugin provides"));
+        r.set_choices(Choices::default());
+        r.resolve();
+        assert!(r.plugins().iter().all(|p| p.disabled.is_none()));
+    }
+
+    #[test]
+    fn the_first_provider_feeds_by_default() {
+        let r = two_providers();
+        assert_eq!(r.supplier("a.use", "articles").unwrap().manifest.id, "a.one");
+    }
+
+    #[test]
+    fn a_link_picks_the_provider() {
+        let mut r = two_providers();
+        r.set_choices(choices(&[], &[("a.use", "articles", Some("a.two"))]));
+        r.resolve();
+        assert_eq!(r.supplier("a.use", "articles").unwrap().manifest.id, "a.two");
+
+        r.set_choices(choices(&["a.two"], &[("a.use", "articles", Some("a.two"))]));
+        r.resolve();
+        assert_eq!(r.get("a.use").unwrap().disabled.as_deref(), Some("needs articles from a.two, which is off"));
+    }
+
+    #[test]
+    fn unhooking_starves_a_requirement() {
+        let mut r = two_providers();
+        r.set_choices(choices(&[], &[("a.use", "articles", None)]));
+        r.resolve();
+        assert_eq!(r.get("a.use").unwrap().disabled.as_deref(), Some("needs articles, which is unhooked"));
+        assert!(r.supplier("a.use", "articles").is_none());
+    }
+
+    #[test]
+    fn a_stale_link_is_ignored() {
+        let mut r = two_providers();
+        r.set_choices(choices(&[], &[("a.use", "articles", Some("gone.plugin"))]));
+        r.resolve();
+        assert_eq!(r.supplier("a.use", "articles").unwrap().manifest.id, "a.one");
+    }
+
+    #[test]
+    fn can_link_checks_both_ends() {
+        let r = two_providers();
+        assert!(r.can_link("a.two", "a.use", "articles"));
+        assert!(!r.can_link("a.use", "a.two", "articles"));
+        assert!(!r.can_link("a.two", "a.use", "bees"));
+        assert!(!r.can_link("a.two", "a.two", "articles"));
+    }
+
+    #[test]
+    fn choices_round_trip() {
+        let c = choices(&["a.b"], &[("a.use", "articles", None), ("a.use", "articles", Some("a.one"))]);
+        assert_eq!(c.links.len(), 1);
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<Choices>(&json).unwrap(), c);
+        assert_eq!(serde_json::from_str::<Choices>("{}").unwrap(), Choices::default());
     }
 }
