@@ -11,6 +11,7 @@ mod promotions_view;
 mod post_meta;
 mod timeline_view;
 mod core;
+mod guide_view;
 mod html;
 mod insights_view;
 mod palette;
@@ -117,6 +118,8 @@ pub struct Relay {
     inbox_open: bool,
     /// ⌘K, while open.
     palette: Option<palette::Palette>,
+    /// The setup guide, while open.
+    guide: Option<guide_view::Guide>,
     /// The ⌘? sheet.
     shortcuts_open: bool,
     /// When G was pressed, for the G A chord.
@@ -232,6 +235,7 @@ impl Relay {
             toasts: Default::default(),
             inbox_open: false,
             palette: None,
+            guide: None,
             shortcuts_open: false,
             g_at: None,
             saved: None,
@@ -306,6 +310,7 @@ impl Relay {
         if std::env::var_os("RELAY_SPIKE_PALETTE").is_some() {
             relay.open_palette(window, cx);
         }
+        relay.guide_at_launch(window, cx);
         relay
     }
 
@@ -543,6 +548,13 @@ impl Relay {
         // Only when the frame itself has focus: not the terminal, an input
         // or the palette.
         if !self.focus.is_focused(window) {
+            return;
+        }
+        if self.guide.is_some() {
+            if ks.key == "escape" {
+                cx.stop_propagation();
+                self.close_guide(window, cx);
+            }
             return;
         }
         if self.post_dialog_open() && self.route == Route::Posts {
@@ -1094,6 +1106,7 @@ impl Render for Relay {
             .child(self.sidebar(cx))
             .child(div().flex_1().h_full().overflow_hidden().child(self.main_view(cx)))
             .when(self.inbox_open, |d| d.child(self.inbox_view(cx)))
+            .children(self.guide_view(cx))
             .children(self.palette_view(cx))
             .children(self.shortcuts_view(cx))
             .child(self.toasts_view(cx))

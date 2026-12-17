@@ -32,6 +32,8 @@ pub enum Action {
     NewTab,
     /// Calls a method of an installed plugin.
     PluginCall { plugin: String, method: String },
+    /// Opens the setup guide.
+    Guide,
 }
 
 /// The terminal's session in the palette: its folder, and the focused
@@ -139,6 +141,7 @@ pub fn choices(snap: &plane::Snapshot, text: &str, target: Option<&str>) -> Vec<
         }
     }
     nav.push(("Settings".to_string(), "⌘ ,", Action::Go(Route::Settings)));
+    nav.push(("Set up Relay".to_string(), "", Action::Guide));
     for (plugin, c) in plugins::installed_commands() {
         let method = c.call.clone().unwrap_or_default();
         nav.push((c.title.clone(), keys(c), Action::PluginCall { plugin: plugin.to_string(), method }));
@@ -247,6 +250,10 @@ impl Relay {
             Action::NewTab => {
                 self.close_palette(window, cx);
                 self.new_tab(window, cx);
+            }
+            Action::Guide => {
+                self.close_palette(window, cx);
+                self.open_guide(window, cx);
             }
             Action::PluginCall { plugin, method } => {
                 self.close_palette(window, cx);
@@ -405,7 +412,7 @@ mod tests {
         let labels: Vec<_> = choices(&snap(), "", Some("p1")).into_iter().map(|c| c.label).collect();
         assert_eq!(
             labels,
-            ["Attention", "Lab board", "Relay board", "Posts", "Buffer", "Timeline", "Terminal", "Settings", "Sync now"]
+            ["Attention", "Lab board", "Relay board", "Posts", "Buffer", "Timeline", "Terminal", "Settings", "Set up Relay", "Sync now"]
         );
     }
 
@@ -416,7 +423,7 @@ mod tests {
         assert_eq!(c[0].hint, "in Lab → Idea");
         assert!(matches!(&c[0].action, Action::Create { project, state } if project == "p1" && state.as_deref() == Some("idea")));
         let rest: Vec<_> = c[1..].iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(rest, ["Relay board"]);
+        assert_eq!(rest, ["Relay board", "Set up Relay"]);
     }
 
     #[test]
