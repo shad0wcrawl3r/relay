@@ -147,3 +147,27 @@ fn bad_key_and_no_key() {
     let list = none.sync().unwrap();
     assert_eq!((list["error"].as_str(), list["noKey"].as_bool()), (Some(""), Some(true)));
 }
+
+/// Ship's draft through the articles capability: a new post, whatever id or
+/// Dev.to state the caller sends.
+#[test]
+fn create_draft_only_makes_new_posts() {
+    let f = fake();
+    let s = service(&f);
+    let old = draft(&s, "Mine", "keep me", "none");
+    let v = serde_json::json!({
+        "id": old.id, "title": "Offline sync", "tags": ["rust", "sqlite", "a", "b", "c"], "ai": "assisted",
+        "devtoId": 99, "devtoUrl": "https://dev.to/x", "body": "Body\n",
+        "planeItems": [{"projectId": "p1", "itemId": "i1"}],
+        "promotions": [{"bufferId": "b1", "channel": "c", "at": "2026-12-01T00:00:00Z"}],
+    });
+    let out = s.handle("CreateDraft", &[v]).unwrap();
+    assert_ne!(out["id"], old.id.as_str());
+    let p = s.store.get(out["id"].as_str().unwrap()).unwrap();
+    assert_eq!((p.meta.title.as_str(), p.meta.ai.as_str(), p.body.as_str()), ("Offline sync", "assisted", "Body\n"));
+    assert_eq!(p.meta.tags.len(), 4);
+    assert_eq!((p.meta.devto_id, p.meta.devto_url.as_str(), p.meta.promotions.len()), (0, "", 0));
+    assert_eq!(p.meta.plane_items[0].item_id, "i1");
+    assert_eq!(s.store.get(&old.id).unwrap().body, "keep me", "the old post is untouched");
+    assert!(relay_devto::ARTICLES.contains(&"CreateDraft"));
+}

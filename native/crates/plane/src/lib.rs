@@ -16,3 +16,4 @@ pub mod locks;
 pub mod model;
 pub mod plan;
 pub mod service;
+pub mod ship;

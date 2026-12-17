@@ -216,9 +216,12 @@ user's secrets, or sends private projects to a model.
   refreshes and the secret of the user's own Buffer app; the Plane sign-in
   (`plane-oauth`) it mints. A `config:<section>` grant reads one of the
   settings sections the Wails app shares (`plane`, `agent`, `sync`,
-  `projects`, `planning`, `shiplog`; none holds a secret, and `[privacy]`
-  only goes through `Locked.`); `config-rw:` may change `projects`,
-  `planning` and `shiplog` only (`pluginconfig.go`). A debug build of a plugin can be
+  `projects`, `planning`, `shiplog`, and `prompts`, the system prompts
+  for Settings → AI → Prompts, so Ship in the Plane plugin sends the
+  user's own; none holds a secret, and `[privacy]` only goes through
+  `Locked.`); `config-rw:` may change `projects`, `planning` and
+  `shiplog` only (`pluginconfig.go`; `prompts` is read-only whatever the
+  grant says). A debug build of a plugin can be
   pointed at a fake service for tests; release builds can't, so a token
   never goes anywhere but the service it's for.
 - Locked Plane data reaches a plugin only through the `Locked.` methods,

@@ -127,6 +127,7 @@ pub struct FakeRelay {
     /// Words that must never reach the logs.
     pub secret_words: Mutex<Vec<String>>,
     pub prompts: Mutex<Vec<(String, Vec<String>)>>,
+    pub systems: Mutex<Vec<String>>,
     pub ai_reply: Mutex<String>,
 }
 
@@ -264,7 +265,8 @@ impl Host for FakeRelay {
             None => Err(format!("no plugin provides {capability}")),
         }
     }
-    fn ai(&self, _system: &str, prompt: &str, privacy_keys: &[String]) -> Result<String, String> {
+    fn ai(&self, system: &str, prompt: &str, privacy_keys: &[String]) -> Result<String, String> {
+        self.systems.lock().unwrap().push(system.into());
         self.prompts.lock().unwrap().push((prompt.into(), privacy_keys.to_vec()));
         Ok(self.ai_reply.lock().unwrap().clone())
     }

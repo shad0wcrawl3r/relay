@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/shad0wcrawl3r/relay/internal/ai"
 	"github.com/shad0wcrawl3r/relay/internal/config"
 )
 
@@ -49,6 +50,11 @@ type PluginShipLogConfig struct {
 	Repo string `json:"repo"`
 }
 
+// PluginPrompts is the system prompt Relay sends for each editable prompt
+// (Settings → AI → Prompts): the user's, or Relay's own. Read-only; the
+// reply formats Relay parses aren't in it, the plugin adds its own.
+type PluginPrompts map[string]string
+
 // configSection points each section at its fields in a Config, as the JSON
 // shape above.
 func configSection(c *config.Config, section string) (any, error) {
@@ -70,6 +76,15 @@ func configSection(c *config.Config, section string) (any, error) {
 		return &PluginPlanningConfig{c.Planning.Buffer, c.Planning.BufferOrg}, nil
 	case "shiplog":
 		return &PluginShipLogConfig{c.ShipLog.Repo}, nil
+	case "prompts":
+		out := PluginPrompts{}
+		for _, d := range ai.Prompts() {
+			out[d.ID] = d.Default
+			if custom := strings.TrimSpace(c.AI.Prompts[d.ID]); custom != "" {
+				out[d.ID] = custom
+			}
+		}
+		return &out, nil
 	}
 	return nil, fmt.Errorf("no settings section %q for plugins", section)
 }

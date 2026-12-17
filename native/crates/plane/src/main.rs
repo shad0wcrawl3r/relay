@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use relay_plane::client::Client;
 use relay_plane::host::Host;
 use relay_plane::service::PlaneService;
+use relay_plane::ship::ShipLogService;
 use relay_plugin::process::LockState;
 use relay_plugin::sdk::{self, Ctx};
 use serde_json::{Value, json};
@@ -89,7 +90,8 @@ fn main() {
     let h = host.clone();
     let log = move |level: &str, msg: &str| h.log(level, msg);
     client.auth.set_log(Box::new(log));
-    let svc = PlaneService::new(Arc::new(client), host);
+    let svc = PlaneService::new(Arc::new(client), host.clone());
+    let ship = ShipLogService::new(svc.clone(), host);
 
     sdk::serve(env!("CARGO_PKG_VERSION"), move |c, method, args| {
         if ctx.get().is_none() && ctx.set(c.clone()).is_ok() {
@@ -98,6 +100,7 @@ fn main() {
         }
         match method.split_once('.') {
             Some(("PlaneService", m)) => svc.handle(m, &args),
+            Some(("ShipLogService", m)) => ship.handle(m, &args),
             Some(("Relay", "Event")) => {
                 // Buffer signed in or out: the planning board comes and goes with it.
                 if args.first().and_then(Value::as_str) == Some("buffer:signin") {

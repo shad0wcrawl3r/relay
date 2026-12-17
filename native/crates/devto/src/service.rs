@@ -66,6 +66,7 @@ impl PostService {
             "Get" => self.get(&id()?).map(|p| post_json(&p)),
             "Create" => self.create().map(|p| post_json(&p)),
             "CreateFromIdea" => self.create_from_idea(&id()?, &arg_str(args, 1)?).map(|p| post_json(&p)),
+            "CreateDraft" => self.create_draft(args.first().ok_or("missing post")?).map(|p| post_json(&p)),
             "Save" => self.save(post_from_json(args.first().ok_or("missing post")?)?).map(|p| post_json(&p)),
             "Delete" => self.delete(&id()?).map(|_| Value::Null),
             "Send" => self.send(&id()?, args.get(1).and_then(Value::as_bool).unwrap_or(false)),
@@ -223,6 +224,22 @@ impl PostService {
         p.meta.ai = disclosure::ASSISTED.into();
         let p = self.store.save(p)?;
         (self.log)("info", &format!("post {} started from a Buffer idea", p.id));
+        Ok(p)
+    }
+
+    /// A new local post another plugin wrote (Ship's draft): only its
+    /// title, tags, AI disclosure, Plane links and body are taken, so it can
+    /// never overwrite a post or carry Dev.to or Buffer state.
+    pub fn create_draft(&self, v: &Value) -> Result<Post, String> {
+        let from = post_from_json(v)?;
+        let mut p = Post { body: from.body, ..Default::default() };
+        p.meta.title = if from.meta.title.trim().is_empty() { "Untitled post".into() } else { from.meta.title };
+        p.meta.tags = from.meta.tags;
+        p.meta.tags.truncate(4);
+        p.meta.ai = from.meta.ai;
+        p.meta.plane_items = from.meta.plane_items;
+        let p = self.store.save(p)?;
+        (self.log)("info", &format!("post {} drafted by a plugin", p.id));
         Ok(p)
     }
 

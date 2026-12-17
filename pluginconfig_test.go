@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shad0wcrawl3r/relay/internal/ai"
 	"github.com/shad0wcrawl3r/relay/internal/config"
 )
 
@@ -58,5 +59,19 @@ func TestPluginConfig(t *testing.T) {
 	}
 	if config.GetConfig().Plane.BaseURL != "https://api.plane.so" {
 		t.Fatal("plane settings changed")
+	}
+
+	// The prompts the plugin sends: the user's where set, else Relay's own; read-only.
+	config.Override(func(c *config.Config) { c.AI.Prompts = map[string]string{ai.PromptShipSocial: "Mine {limit}", ai.PromptShipArticle: "  "} })
+	v, err = s.ConfigGet("prompts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := *v.(*PluginPrompts)
+	if p[ai.PromptShipSocial] != "Mine {limit}" || p[ai.PromptShipArticle] != ai.SystemPrompt(ai.PromptShipArticle) || p[ai.PromptShipArticle] == "" {
+		t.Fatalf("prompts = %v", p)
+	}
+	if err := s.ConfigSet("prompts", json.RawMessage(`{"ship-social":"x"}`)); err == nil {
+		t.Error("prompts are read-only")
 	}
 }

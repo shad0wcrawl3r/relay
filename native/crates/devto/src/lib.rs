@@ -9,5 +9,7 @@ pub mod service;
 
 /// The `articles` capability: the PostService methods other plugins may
 /// call through it (design/plugins-native.md §5b). Sending, publishing and
-/// deleting stay with the user, in the editor.
-pub const ARTICLES: &[&str] = &["List", "Get", "PublishedURL", "PromotionURL", "RecordPromotion", "Article", "ArticleBody"];
+/// deleting stay with the user, in the editor. `CreateDraft` only makes a
+/// new local post (Ship, in the Plane plugin).
+pub const ARTICLES: &[&str] =
+    &["List", "Get", "PublishedURL", "PromotionURL", "RecordPromotion", "Article", "ArticleBody", "CreateDraft"];

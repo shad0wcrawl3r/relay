@@ -222,7 +222,10 @@ plugin's.
      for the Plane port (2026-12-17), `config:<section>` /
      `config-rw:<section>` (`Host.ConfigGet` / `ConfigSet`: a section of
      `config.toml` the Wails app shares, as JSON; `gate::CONFIG_SECTIONS`,
-     never a secret). Both apps
+     never a secret; `prompts`, read-only, is each editable AI prompt's
+     system prompt, the user's or Relay's, for Ship). The `articles`
+     capability gained `CreateDraft` for Ship: it only makes a new local
+     post from a title, tags, AI disclosure, Plane links and body. Both apps
      read and write the same post files, and unknown front-matter keys are
      kept.
    - **Go calls the plugin:** Buffer, AI and Settings in relay-core still
@@ -243,9 +246,14 @@ plugin's.
      pending promotions), and Keep as a local draft once it's gone.
    - **Ship moved to `relay.plane`** (2026-12-13). It reads finished Plane
      items and leaves out lockable projects and modules, using module data
-     and the `[privacy] LOCKED` list that only relay-core has. It stays in
-     Go and ports with Plane. Its drafts are ordinary files in the shared
-     posts folder, which the Dev.to plugin lists like any other post.
+     and the `[privacy] LOCKED` list that only relay-core has. It ported
+     with Plane (2026-12-17, `native/crates/plane/src/ship.rs`, same
+     ShipLogService methods and JSON): lock state from `Locked.State`, the
+     prompts from `config:prompts`, the model through `Ai.` with the kept
+     items' privacy keys, and the draft saved through `articles`
+     `CreateDraft`, so it's an ordinary post the Dev.to plugin lists.
+     `ChooseRepo` is the app's folder dialog; the plugin only remembers
+     the folder (`config-rw:shiplog`).
    - **Buffer is second:** `relay-buffer` (`native/crates/buffer`), switched
      to `exec` on 2026-12-13. BufferService keeps Go's method names and
      JSON. Articles come through the `articles` capability, so a promotion's

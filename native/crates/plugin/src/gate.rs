@@ -85,8 +85,10 @@ pub fn lock_key(key: &str, all: bool) -> Result<(), String> {
 
 /// Sections of Relay's settings a built-in plugin may be granted
 /// (`config:<section>` to read, `config-rw:<section>` to change too). None
-/// holds a secret; `[privacy]` goes through `Locked.` instead.
-pub const CONFIG_SECTIONS: [&str; 6] = ["plane", "agent", "sync", "projects", "planning", "shiplog"];
+/// holds a secret; `[privacy]` goes through `Locked.` instead. `prompts` is
+/// the system prompt for each editable AI prompt, read-only (Go refuses
+/// changing it).
+pub const CONFIG_SECTIONS: [&str; 7] = ["plane", "agent", "sync", "projects", "planning", "shiplog", "prompts"];
 
 /// Whether a plugin may read (or, with `write`, change) a settings section.
 pub fn config_section(m: &Manifest, section: &str, write: bool) -> Result<(), String> {
@@ -94,7 +96,7 @@ pub fn config_section(m: &Manifest, section: &str, write: bool) -> Result<(), St
         Some(s) => s == section,
         None => !write && g.strip_prefix("config:") == Some(section),
     });
-    if !granted || !CONFIG_SECTIONS.contains(&section) {
+    if !granted || !CONFIG_SECTIONS.contains(&section) || (write && section == "prompts") {
         let verb = if write { "change" } else { "read" };
         return Err(format!("{} may not {verb} Relay's {section:?} settings", m.id));
     }
@@ -180,6 +182,11 @@ mod tests {
         assert_eq!(config_section(&m, "projects", false), Ok(()));
         // Not a section plugins can have, even if a grant names it.
         assert!(config_section(&m, "ai", false).is_err());
+        m.grants = vec!["config:prompts".into()];
+        assert_eq!(config_section(&m, "prompts", false), Ok(()));
+        assert!(config_section(&m, "prompts", true).is_err());
+        m.grants = vec!["config-rw:prompts".into()];
+        assert!(config_section(&m, "prompts", true).is_err(), "read-only, whatever the grant says");
     }
 
     #[test]
