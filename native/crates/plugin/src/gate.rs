@@ -70,6 +70,19 @@ pub fn secret_write_key(m: &Manifest, key: &str) -> Result<String, String> {
     }
 }
 
+/// Checks a lock key for the `Locked.` methods: `project:<IDENTIFIER>` or
+/// `module:<id>`, or, where `all` allows it, empty for everything.
+pub fn lock_key(key: &str, all: bool) -> Result<(), String> {
+    if key.is_empty() && all {
+        return Ok(());
+    }
+    let rest = key.strip_prefix("project:").or_else(|| key.strip_prefix("module:"));
+    match rest {
+        Some(r) if !r.is_empty() && r.len() <= 200 && !r.chars().any(char::is_control) => Ok(()),
+        _ => Err(format!("bad lock key {key:?}")),
+    }
+}
+
 /// The key a plugin's value is stored under.
 pub fn namespaced(plugin_id: &str, key: &str) -> Result<String, String> {
     if key.is_empty() || key.starts_with('/') || key.contains('\0') || key.split('/').any(|c| c == "..") {
@@ -116,7 +129,8 @@ mod tests {
         let m = echo();
         assert_eq!(check(&m, "Secrets.Get").unwrap_err(), "test.echo lacks the secrets permission for Secrets.Get");
         assert_eq!(check(&m, "Ai.Complete").unwrap_err(), "test.echo lacks the ai permission for Ai.Complete");
-        assert_eq!(check(&m, "Locked.Items").unwrap_err(), "test.echo lacks the locked_data permission for Locked.Items");
+        assert_eq!(check(&m, "Locked.Data").unwrap_err(), "test.echo lacks the locked_data permission for Locked.Data");
+        assert_eq!(check(&m, "Locked.Unlock").unwrap_err(), "test.echo lacks the locked_data permission for Locked.Unlock");
         assert_eq!(check(&m, "Notify.Send").unwrap_err(), "test.echo lacks the notify permission for Notify.Send");
     }
 
@@ -134,7 +148,17 @@ mod tests {
         assert_eq!(required("Vaults.Get"), None);
         assert_eq!(required("vault.Get"), None);
         assert_eq!(required("Vault.Get"), Some(Permission::Vault));
-        assert_eq!(required("Locked.Items"), Some(Permission::LockedData));
+        assert_eq!(required("Locked.Data"), Some(Permission::LockedData));
+    }
+
+    #[test]
+    fn lock_keys() {
+        assert_eq!(lock_key("project:ENG", false), Ok(()));
+        assert_eq!(lock_key("module:5f2c", false), Ok(()));
+        assert_eq!(lock_key("", true), Ok(()));
+        for bad in ["", "project:", "module:", "plugin/x", "ENG", "project:a\nb", "Project:ENG"] {
+            assert_eq!(lock_key(bad, false).unwrap_err(), format!("bad lock key {bad:?}"));
+        }
     }
 
     #[test]

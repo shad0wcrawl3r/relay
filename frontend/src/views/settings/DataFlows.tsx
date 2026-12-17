@@ -39,6 +39,10 @@ const FLOWS: { what: string; where: string }[] = [
     where: "In memory, gone when Relay quits. They never contain article text, prompts, terminal output or private projects.",
   },
   {
+    what: "Plugins",
+    where: "Native app only, and only what each plugin's permissions allow. Locked projects reach a plugin only with the locked-data permission, and only while you have them unlocked.",
+  },
+  {
     what: "Terminal",
     where: "Runs on this machine. Its connection only listens on 127.0.0.1 and needs a key made fresh at each launch.",
   },

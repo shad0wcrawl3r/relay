@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use relay_plugin::manifest::Manifest;
-use relay_plugin::process::{Core, Events, Plugin, RunDir};
+use relay_plugin::process::{Core, Events, LockState, Plugin, RunDir};
 use relay_plugin::proto::{self, host_client::HostClient, plugin_client::PluginClient};
 use serde_json::{Value, json};
 
@@ -34,6 +34,8 @@ fn manifest(id: &str, perms: &[&str]) -> Manifest {
 #[derive(Default)]
 struct FakeCore {
     calls: Mutex<Vec<String>>,
+    /// Keys unlocked right now (the real core keeps expiry times).
+    unlocked: Mutex<Vec<String>>,
 }
 
 impl FakeCore {
@@ -84,6 +86,32 @@ impl Core for FakeCore {
     fn open_url(&self, plugin_id: &str, url: &str) -> Result<(), String> {
         self.record(format!("open {plugin_id} {url}"));
         Ok(())
+    }
+    fn locked_state(&self) -> Result<LockState, String> {
+        self.record("locked_state".into());
+        let unlocked = self.unlocked.lock().unwrap().iter().map(|k| (k.clone(), 1_700_000_000_000)).collect();
+        Ok(LockState { lockable: vec!["project:ENG".into()], unlocked, auto_lock_minutes: 15 })
+    }
+    fn locked_unlock(&self, plugin_id: &str, key: &str, name: &str) -> Result<(), String> {
+        self.record(format!("unlock {plugin_id} {key} {name}"));
+        self.unlocked.lock().unwrap().push(key.to_string());
+        Ok(())
+    }
+    fn locked_lock(&self, key: &str) -> Result<(), String> {
+        self.record(format!("lock {key}"));
+        self.unlocked.lock().unwrap().retain(|k| !key.is_empty() && k != key);
+        Ok(())
+    }
+    fn locked_set_lockable(&self, key: &str, locked: bool) -> Result<(), String> {
+        self.record(format!("lockable {key} {locked}"));
+        Ok(())
+    }
+    fn locked_data(&self, key: &str) -> Result<Value, String> {
+        self.record(format!("data {key}"));
+        if !self.unlocked.lock().unwrap().iter().any(|k| k == key) {
+            return Err("this is locked; unlock it first".into());
+        }
+        Ok(json!({"project": {"identifier": "ENG"}, "items": [{"id": "e1"}]}))
     }
 }
 
@@ -238,6 +266,61 @@ fn core_calls_pass_the_gate() {
     let (p, _events) = f.start("test.echo", &[]).unwrap();
     let err = p.call_blocking("Echo.VaultGet", vec![json!("k")]).unwrap_err();
     assert_eq!(err, "test.echo lacks the vault permission for Vault.Get");
+}
+
+/// `Locked.`: only with `locked_data`, only lock keys, and the data only
+/// while the core says it's unlocked.
+#[test]
+fn locked_data_needs_the_permission_and_an_unlock() {
+    let f = Fixture::new("locked");
+    let (p, _events) = f.start("test.echo", &["vault"]).unwrap();
+    for (method, args) in [
+        ("Echo.LockedState", vec![]),
+        ("Echo.LockedData", vec![json!("project:ENG")]),
+        ("Echo.LockedUnlock", vec![json!("project:ENG"), json!("Eng")]),
+        ("Echo.LockedLock", vec![json!("")]),
+        ("Echo.LockedSetLockable", vec![json!("project:ENG"), json!(false)]),
+    ] {
+        let err = p.call_blocking(method, args).unwrap_err();
+        assert!(err.starts_with("test.echo lacks the locked_data permission for Locked."), "{method}: {err}");
+    }
+    assert!(f.core.calls().is_empty());
+
+    let (p, _events) = f.start("test.echo", &["locked_data"]).unwrap();
+    // Refused while locked.
+    assert_eq!(p.call_blocking("Echo.LockedData", vec![json!("project:ENG")]).unwrap_err(), "this is locked; unlock it first");
+    // Allowed once unlocked.
+    assert_eq!(p.call_blocking("Echo.LockedUnlock", vec![json!("project:ENG"), json!("Engineering")]), Ok(Value::Null));
+    assert_eq!(
+        p.call_blocking("Echo.LockedData", vec![json!("project:ENG")]),
+        Ok(json!({"project": {"identifier": "ENG"}, "items": [{"id": "e1"}]}))
+    );
+    assert_eq!(
+        p.call_blocking("Echo.LockedState", vec![]),
+        Ok(json!({"lockable": ["project:ENG"], "unlocked": {"project:ENG": 1_700_000_000_000i64}, "minutes": 15}))
+    );
+    // Relocked (as an expiry does): refused again.
+    assert_eq!(p.call_blocking("Echo.LockedLock", vec![json!("")]), Ok(Value::Null));
+    assert_eq!(p.call_blocking("Echo.LockedData", vec![json!("project:ENG")]).unwrap_err(), "this is locked; unlock it first");
+    assert_eq!(p.call_blocking("Echo.LockedSetLockable", vec![json!("module:m1"), json!(true)]), Ok(Value::Null));
+    // Only lock keys reach the core.
+    for bad in ["plugin/test.echo/k", "", "project:"] {
+        let err = p.call_blocking("Echo.LockedData", vec![json!(bad)]).unwrap_err();
+        assert_eq!(err, format!("bad lock key {bad:?}"));
+    }
+    assert!(p.call_blocking("Echo.LockedUnlock", vec![json!(""), json!("x")]).unwrap_err().starts_with("bad lock key"));
+    assert_eq!(
+        f.core.calls(),
+        [
+            "data project:ENG",
+            "unlock test.echo project:ENG Engineering",
+            "data project:ENG",
+            "locked_state",
+            "lock ",
+            "data project:ENG",
+            "lockable module:m1 true",
+        ]
+    );
 }
 
 /// A plugin reaches another only through a capability it requires.

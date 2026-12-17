@@ -23,6 +23,11 @@ fn main() {
             "Echo.Log" => ctx.log(&text(0), &text(1)).map(|_| Value::Null),
             "Echo.Cap" => ctx.call(&text(0), &text(1), vec![arg(2)]),
             "Echo.Open" => ctx.open_url(&text(0)).map(|_| Value::Null),
+            "Echo.LockedState" => ctx.locked_state().map(|st| json!({"lockable": st.lockable, "unlocked": st.unlocked, "minutes": st.auto_lock_minutes})),
+            "Echo.LockedUnlock" => ctx.locked_unlock(&text(0), &text(1)).map(|_| Value::Null),
+            "Echo.LockedLock" => ctx.locked_lock(&text(0)).map(|_| Value::Null),
+            "Echo.LockedSetLockable" => ctx.locked_set_lockable(&text(0), arg(1).as_bool().unwrap_or(false)).map(|_| Value::Null),
+            "Echo.LockedData" => ctx.locked_data(&text(0)),
             "Echo.Emit" => ctx.emit(&text(0), arg(1)).map(|_| Value::Null),
             "Echo.Env" => {
                 let mut names: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).collect();

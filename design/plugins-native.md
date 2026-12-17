@@ -201,7 +201,12 @@ plugin's.
      in Settings → Plugins.
    - Installed plugins' commands that `call` a method are in ⌘K; a text
      reply shows as a toast.
-   - Still to do: `Locked.` (no plugin can read locked Plane data yet).
+   - ~~`Locked.`~~ done (2026-12-17): `Locked.State` (the `[privacy] LOCKED`
+     list and what's unlocked until when), `Locked.Unlock` (the OS prompt,
+     worded by relay-core), `Locked.Lock`, `Locked.SetLockable` and
+     `Locked.Data` (a locked project's or module's Plane data, only while
+     it's unlocked). Served by relay-core's `pluginlocked.go`, which holds
+     the locks, so the UI and plugins share one unlock; never logged.
 3. **Port the first-party plugins from relay-core to Rust, one at a time.**
    Dev.to goes first (decided by Ashwin, 2026-12-13), with the native
    Posts editor:

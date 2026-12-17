@@ -35,6 +35,27 @@ func NewLocks() *Locks {
 	return &Locks{until: map[string]time.Time{}, reported: map[string]bool{}, now: time.Now}
 }
 
+// SetClock replaces the clock unlocks expire by; for tests.
+func (l *Locks) SetClock(now func() time.Time) {
+	l.mu.Lock()
+	l.now = now
+	l.mu.Unlock()
+}
+
+// Unlocked lists the lockable keys unlocked right now, with when each
+// unlock expires.
+func (l *Locks) Unlocked() map[string]time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := map[string]time.Time{}
+	for k, t := range l.until {
+		if l.now().Before(t) && Lockable(k) {
+			out[k] = t
+		}
+	}
+	return out
+}
+
 func autoLock() time.Duration {
 	m := config.GetConfig().Privacy.AutoLockMinutes
 	if m <= 0 {

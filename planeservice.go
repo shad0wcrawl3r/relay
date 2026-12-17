@@ -24,6 +24,9 @@ var (
 	privacyLog = logs.For("privacy")
 )
 
+// authenticate asks the OS to confirm the device owner; tests replace it.
+var authenticate = unlock.Authenticate
+
 // PlaneService exposes the Plane workspace to the frontend. It polls on the
 // configured interval and pushes each snapshot as a "plane:snapshot" event.
 type PlaneService struct {
@@ -318,10 +321,15 @@ func (s *PlaneService) UnlockMethod() unlock.Method { return unlock.Available() 
 // Unlock shows a locked project ("project:<IDENTIFIER>") or module
 // ("module:<id>") after the OS confirms the device owner.
 func (s *PlaneService) Unlock(key string) error {
+	return s.unlockAs(key, s.lockName(key))
+}
+
+// unlockAs is Unlock with the name the OS prompt shows.
+func (s *PlaneService) unlockAs(key, name string) error {
 	if !plane.Lockable(key) {
 		return nil
 	}
-	if err := unlock.Authenticate("show " + s.lockName(key)); err != nil {
+	if err := authenticate("show " + name); err != nil {
 		privacyLog.Notice("unlock refused")
 		return err
 	}
@@ -345,7 +353,7 @@ func (s *PlaneService) SetLockable(key string, locked bool) error {
 		return fmt.Errorf("not a lockable key: %q", key)
 	}
 	if !locked && plane.Lockable(key) && s.locks.Locked(key) {
-		if err := unlock.Authenticate("stop locking " + s.lockName(key)); err != nil {
+		if err := authenticate("stop locking " + s.lockName(key)); err != nil {
 			return err
 		}
 	}

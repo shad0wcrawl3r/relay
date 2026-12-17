@@ -30,13 +30,15 @@ type PluginHostService struct {
 	path  string
 	ai    *AIService
 	posts *PostService
+	// plane serves the Locked. methods (pluginlocked.go).
+	plane *PlaneService
 	calls pluginCalls
 	// emit sends an event to the app; tests replace it.
 	emit func(name string, data any)
 }
 
-func newPluginHostService(aiSvc *AIService, posts *PostService) *PluginHostService {
-	return &PluginHostService{path: filepath.Join(config.AppDir(), "plugin-data.json"), ai: aiSvc, posts: posts, emit: emit}
+func newPluginHostService(aiSvc *AIService, posts *PostService, planeSvc *PlaneService) *PluginHostService {
+	return &PluginHostService{path: filepath.Join(config.AppDir(), "plugin-data.json"), ai: aiSvc, posts: posts, plane: planeSvc, emit: emit}
 }
 
 const (

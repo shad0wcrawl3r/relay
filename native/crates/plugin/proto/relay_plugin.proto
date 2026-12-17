@@ -60,6 +60,21 @@ service Host {
   rpc Call(CapabilityCall) returns (InvokeReply);       // requires
   // Opens an https link in the browser (a sign-in page).
   rpc OpenUrl(UrlRequest) returns (Empty);              // network
+  // Locked Plane projects and modules (`[privacy] LOCKED`). Keys are
+  // "project:<IDENTIFIER>" or "module:<id>".
+  // What's lockable, and what's unlocked until when.
+  rpc LockedState(Empty) returns (LockState);           // locked_data
+  // Asks the OS to confirm the device owner, then unlocks the key until
+  // the auto-lock. `name` is what the prompt calls it.
+  rpc LockedUnlock(UnlockRequest) returns (Empty);      // locked_data
+  // Relocks a key, or everything with an empty key.
+  rpc LockedLock(KeyRequest) returns (Empty);           // locked_data
+  // Adds a key to the locked list, or takes it off (which needs the OS
+  // confirmation while it's locked).
+  rpc LockedSetLockable(LockablePut) returns (Empty);   // locked_data
+  // A locked project's or module's Plane data as JSON, only while it's
+  // unlocked: {project?, module?, projectId?, items}.
+  rpc LockedData(KeyRequest) returns (InvokeReply);     // locked_data
 }
 
 message Empty {}
@@ -126,4 +141,21 @@ message EventRequest {
   string event = 1;
   // Any JSON value.
   string data_json = 2;
+}
+
+message LockState {
+  repeated string lockable = 1;
+  // Unlocked key → when its unlock expires, Unix milliseconds.
+  map<string, int64> unlocked = 2;
+  uint32 auto_lock_minutes = 3;
+}
+
+message UnlockRequest {
+  string key = 1;
+  string name = 2;
+}
+
+message LockablePut {
+  string key = 1;
+  bool locked = 2;
 }

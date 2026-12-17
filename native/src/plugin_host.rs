@@ -6,7 +6,8 @@
 //! - What a plugin asks of Relay, once the gate in relay-plugin allowed it,
 //!   goes to relay-core's PluginHostService: values in the vault, secrets in
 //!   the keychain, prompts through the AI client's privacy check, logs to
-//!   the in-memory logs. Notifications become toasts.
+//!   the in-memory logs, locked Plane data only while it's unlocked
+//!   (`Locked.`, `pluginlocked.go`). Notifications become toasts.
 //! - Events a plugin emits go to the running plugins that listen to them.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,6 +132,26 @@ impl process::Core for Bridge {
         };
         let p = running(&provider).ok_or_else(|| format!("the {provider} plugin isn't running"))?;
         p.call_blocking(&format!("{capability}.{method}"), args)
+    }
+
+    fn locked_state(&self) -> Result<process::LockState, String> {
+        self.get("LockedState", vec![])
+    }
+
+    fn locked_unlock(&self, _plugin_id: &str, key: &str, name: &str) -> Result<(), String> {
+        self.call("LockedUnlock", vec![json!(key), json!(name)]).map(drop)
+    }
+
+    fn locked_lock(&self, key: &str) -> Result<(), String> {
+        self.call("LockedLock", vec![json!(key)]).map(drop)
+    }
+
+    fn locked_set_lockable(&self, key: &str, locked: bool) -> Result<(), String> {
+        self.call("LockedSetLockable", vec![json!(key), json!(locked)]).map(drop)
+    }
+
+    fn locked_data(&self, key: &str) -> Result<Value, String> {
+        self.call("LockedData", vec![json!(key)])
     }
 
     fn open_url(&self, _plugin_id: &str, url: &str) -> Result<(), String> {

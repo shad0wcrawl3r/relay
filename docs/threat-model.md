@@ -213,6 +213,15 @@ user's secrets, or sends private projects to a model.
   the secret of the user's own Buffer app. A debug build of a plugin can be
   pointed at a fake service for tests; release builds can't, so a token
   never goes anywhere but the service it's for.
+- Locked Plane data reaches a plugin only through the `Locked.` methods,
+  which need the `locked_data` permission (`relay-plugin/src/gate.rs`, which
+  also accepts only `project:`/`module:` keys). relay-core
+  (`pluginlocked.go`) serves a locked project's or module's data only while
+  it's unlocked, and for a project leaves out items of modules still locked;
+  unlocking goes through the same OS confirmation as the UI's, and an
+  unlock expires with the auto-lock. The prompt always says it's a locked
+  project or module, cut to one short line, so a plugin can't reword it.
+  Nothing on this path is logged.
 - Plugins' log lines go to the in-memory logs under the `plugins` subsystem;
   their notifications become toasts.
 - **Known gap:** a plugin runs as the user, so an enabled plugin can do what

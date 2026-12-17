@@ -274,6 +274,14 @@ func (c *Client) Last() Snapshot {
 	return c.last
 }
 
+// SetLast replaces the last snapshot, as loading the cache does. Tests use it
+// to stand in for a sync.
+func (c *Client) SetLast(snap Snapshot) {
+	c.mu.Lock()
+	c.last = snap
+	c.mu.Unlock()
+}
+
 // Sync fetches every project. Metadata (states, labels, modules, cycles and
 // their membership) is refreshed when older than metaTTL or when force is set.
 func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {

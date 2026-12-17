@@ -18,7 +18,7 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Server};
 use tonic::{Request, Response, Status};
 
-use crate::process::{AddSecret, CheckSecret, bind, channel};
+use crate::process::{AddSecret, CheckSecret, LockState, bind, channel};
 use crate::proto::host_client::HostClient;
 use crate::proto::plugin_server::{Plugin, PluginServer};
 use crate::proto::{self, PROTOCOL};
@@ -99,6 +99,39 @@ impl Ctx {
     pub fn open_url(&self, url: &str) -> Result<(), String> {
         let req = proto::UrlRequest { url: url.into() };
         self.run(|mut h| async move { h.open_url(req).await }).map(drop)
+    }
+
+    /// What's lockable and what's unlocked until when (needs `locked_data`).
+    pub fn locked_state(&self) -> Result<LockState, String> {
+        let r = self.run(|mut h| async move { h.locked_state(proto::Empty {}).await })?;
+        Ok(LockState { lockable: r.lockable, unlocked: r.unlocked.into_iter().collect(), auto_lock_minutes: r.auto_lock_minutes })
+    }
+
+    /// Asks the OS to confirm the device owner, then unlocks `key`
+    /// (`project:<IDENTIFIER>` or `module:<id>`) until the auto-lock. `name`
+    /// is what the prompt calls it.
+    pub fn locked_unlock(&self, key: &str, name: &str) -> Result<(), String> {
+        let req = proto::UnlockRequest { key: key.into(), name: name.into() };
+        self.run(|mut h| async move { h.locked_unlock(req).await }).map(drop)
+    }
+
+    /// Relocks `key`, or everything when it's empty.
+    pub fn locked_lock(&self, key: &str) -> Result<(), String> {
+        let req = proto::KeyRequest { key: key.into() };
+        self.run(|mut h| async move { h.locked_lock(req).await }).map(drop)
+    }
+
+    /// Adds `key` to the locked list or takes it off.
+    pub fn locked_set_lockable(&self, key: &str, locked: bool) -> Result<(), String> {
+        let req = proto::LockablePut { key: key.into(), locked };
+        self.run(|mut h| async move { h.locked_set_lockable(req).await }).map(drop)
+    }
+
+    /// A locked project's or module's data, only while it's unlocked.
+    pub fn locked_data(&self, key: &str) -> Result<Value, String> {
+        let req = proto::KeyRequest { key: key.into() };
+        let r = self.run(|mut h| async move { h.locked_data(req).await })?;
+        serde_json::from_str(&r.result_json).map_err(|e| format!("Locked.Data: bad reply: {e}"))
     }
 
     /// Sends an event. The manifest must declare it in `emits`.

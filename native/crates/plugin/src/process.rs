@@ -91,6 +91,40 @@ pub trait Core: Send + Sync + 'static {
         let _ = (plugin_id, url);
         Err("Relay can't open links for plugins here".to_string())
     }
+    /// The `Locked.` methods. The gate has checked the plugin has
+    /// `locked_data` and the key's form. The core serves a locked project's
+    /// or module's data only while it's unlocked, and never logs it.
+    fn locked_state(&self) -> Result<LockState, String> {
+        Err(NO_LOCKED.to_string())
+    }
+    fn locked_unlock(&self, plugin_id: &str, key: &str, name: &str) -> Result<(), String> {
+        let _ = (plugin_id, key, name);
+        Err(NO_LOCKED.to_string())
+    }
+    fn locked_lock(&self, key: &str) -> Result<(), String> {
+        let _ = key;
+        Err(NO_LOCKED.to_string())
+    }
+    fn locked_set_lockable(&self, key: &str, locked: bool) -> Result<(), String> {
+        let _ = (key, locked);
+        Err(NO_LOCKED.to_string())
+    }
+    fn locked_data(&self, key: &str) -> Result<Value, String> {
+        let _ = key;
+        Err(NO_LOCKED.to_string())
+    }
+}
+
+const NO_LOCKED: &str = "Relay can't serve locked data here";
+
+/// What's lockable and what's unlocked (`Locked.State`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockState {
+    pub lockable: Vec<String>,
+    /// Unlocked key → when its unlock expires, Unix milliseconds.
+    pub unlocked: std::collections::BTreeMap<String, i64>,
+    pub auto_lock_minutes: u32,
 }
 
 /// A plugin's events: (name, data).
@@ -581,6 +615,49 @@ impl Host for HostService {
         Ok(Response::new(proto::Empty {}))
     }
 
+    async fn locked_state(&self, _: Request<proto::Empty>) -> Result<Response<proto::LockState>, Status> {
+        self.allow("Locked.State")?;
+        let st = self.core(|c| c.locked_state()).await?;
+        Ok(Response::new(proto::LockState {
+            lockable: st.lockable,
+            unlocked: st.unlocked.into_iter().collect(),
+            auto_lock_minutes: st.auto_lock_minutes,
+        }))
+    }
+
+    async fn locked_unlock(&self, req: Request<proto::UnlockRequest>) -> Result<Response<proto::Empty>, Status> {
+        self.allow("Locked.Unlock")?;
+        let req = req.into_inner();
+        gate::lock_key(&req.key, false).map_err(Status::invalid_argument)?;
+        let id = self.manifest.id.clone();
+        self.core(move |c| c.locked_unlock(&id, &req.key, &req.name)).await?;
+        Ok(Response::new(proto::Empty {}))
+    }
+
+    async fn locked_lock(&self, req: Request<proto::KeyRequest>) -> Result<Response<proto::Empty>, Status> {
+        self.allow("Locked.Lock")?;
+        let key = req.into_inner().key;
+        gate::lock_key(&key, true).map_err(Status::invalid_argument)?;
+        self.core(move |c| c.locked_lock(&key)).await?;
+        Ok(Response::new(proto::Empty {}))
+    }
+
+    async fn locked_set_lockable(&self, req: Request<proto::LockablePut>) -> Result<Response<proto::Empty>, Status> {
+        self.allow("Locked.SetLockable")?;
+        let req = req.into_inner();
+        gate::lock_key(&req.key, false).map_err(Status::invalid_argument)?;
+        self.core(move |c| c.locked_set_lockable(&req.key, req.locked)).await?;
+        Ok(Response::new(proto::Empty {}))
+    }
+
+    async fn locked_data(&self, req: Request<proto::KeyRequest>) -> Result<Response<proto::InvokeReply>, Status> {
+        self.allow("Locked.Data")?;
+        let key = req.into_inner().key;
+        gate::lock_key(&key, false).map_err(Status::invalid_argument)?;
+        let v = self.core(move |c| c.locked_data(&key)).await?;
+        Ok(Response::new(proto::InvokeReply { result_json: v.to_string() }))
+    }
+
     async fn emit(&self, req: Request<proto::EventRequest>) -> Result<Response<proto::Empty>, Status> {
         let req = req.into_inner();
         if !self.manifest.emits.contains(&req.event) {
@@ -636,6 +713,14 @@ mod tests {
         b.crashed(t);
         b.started(t);
         assert_eq!(b.crashed(t + Duration::from_secs(10)), ms(2000));
+    }
+
+    #[test]
+    fn lock_state_reads_go_json() {
+        let st: LockState = serde_json::from_str(r#"{"lockable":["project:ENG"],"unlocked":{"project:ENG":1765972800000},"autoLockMinutes":15}"#).unwrap();
+        assert_eq!(st.lockable, ["project:ENG"]);
+        assert_eq!(st.unlocked.get("project:ENG"), Some(&1765972800000));
+        assert_eq!(st.auto_lock_minutes, 15);
     }
 
     #[test]
