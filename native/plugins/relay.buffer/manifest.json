@@ -17,6 +17,9 @@
     "logs",
     "notify"
   ],
+  "provides": [
+    "buffer-planning"
+  ],
   "requires": [
     {
       "capability": "articles"

@@ -61,10 +61,17 @@ pub struct ContentItem {
     pub title: String,
     pub target_date: String,
     pub created_at: String,
+    #[serde(deserialize_with = "null_as_empty")]
     pub tags: Vec<OrgTag>,
     pub can_delete: bool,
     pub draft: Option<ItemDraft>,
+    /// Go sends null for a draft's.
+    #[serde(deserialize_with = "null_as_empty")]
     pub posts: Vec<ItemPost>,
+}
+
+fn null_as_empty<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

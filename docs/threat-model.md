@@ -204,7 +204,10 @@ user's secrets, or sends private projects to a model.
   the plugin linked to that input in the flow editor
   (`design/plugins-native.md` §5b). The provider exposes a fixed list of
   methods: the Dev.to plugin's `articles` lets Buffer read posts and record
-  promotions, never send, publish or delete. Plugins with `network` may ask
+  promotions, never send, publish or delete; the Buffer plugin's
+  `buffer-planning` gives the Plane plugin the experimental planning board's
+  content items and tag and card edits (`native/crates/buffer/src/plan.rs`),
+  never posts or the sign-in. Plugins with `network` may ask
   Relay to open an https link in the browser.
 - Built-in plugins only may declare grants (`posts_dir`, `secret:<name>`,
   `secret-rw:<name>`) to share data with the Wails app: the posts folder,

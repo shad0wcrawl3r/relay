@@ -5,4 +5,5 @@
 pub mod api;
 pub mod client;
 pub mod oauth;
+pub mod plan;
 pub mod service;

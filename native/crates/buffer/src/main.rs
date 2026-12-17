@@ -153,6 +153,8 @@ fn main() {
         }
         match method.split_once('.') {
             Some(("BufferService", m)) => svc.handle(m, &args),
+            // The Plane plugin's planning board (experimental).
+            Some(("buffer-planning", m)) => svc.client.planning(m, &args),
             Some(("Relay", _)) => Ok(Value::Null),
             _ => Err(format!("relay-buffer doesn't serve {method}")),
         }
