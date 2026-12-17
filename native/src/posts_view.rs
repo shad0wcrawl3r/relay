@@ -94,6 +94,9 @@ pub struct PostsView {
     pub remove_promos: bool,
     /// Showing the preview instead of the editor.
     pub preview: bool,
+    /// A post was asked for (from an item's linked posts), so the first
+    /// list doesn't open the newest one over it.
+    pub asked: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -306,6 +309,7 @@ impl Relay {
             canonical,
             remove_promos: true,
             preview: false,
+            asked: false,
             _subs: subs,
         });
         let Some(core) = self.plane.core.clone() else { return };
@@ -322,10 +326,12 @@ impl Relay {
                                 .as_array()
                                 .and_then(|r| r.iter().find(|r| bool_of(r, "local")))
                                 .map(|r| str_of(r, "id").to_string());
+                            let mut asked = false;
                             if let Some(v) = this.posts.as_mut() {
                                 v.list = Some(l);
+                                asked = v.asked || v.open.is_some();
                             }
-                            if let Some(id) = first {
+                            if let Some(id) = first.filter(|_| !asked) {
                                 this.open_post(id, window, cx);
                             }
                         }
@@ -390,6 +396,9 @@ impl Relay {
     /// Opens a post, saving the open one first.
     pub(crate) fn open_post(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.plane.core.clone() else { return };
+        if let Some(v) = self.posts.as_mut() {
+            v.asked = true;
+        }
         let flush = self.save_post(cx);
         let get = core.call("PostService.Get", vec![json!(id)]);
         let handle = window.window_handle();

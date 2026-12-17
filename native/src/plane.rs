@@ -286,6 +286,77 @@ pub struct Row {
     pub state: State,
 }
 
+impl Snapshot {
+    /// The row for one item, if its project is shown and unlocked.
+    pub fn row_for(&self, project_id: &str, item_id: &str) -> Option<Row> {
+        let p = self.projects.iter().find(|p| p.id == project_id && !p.locked)?;
+        let item = p.items.iter().find(|i| i.id == item_id)?.clone();
+        Some(Row { state: p.state(&item.state_id).cloned().unwrap_or_default(), item })
+    }
+
+    /// Whether an item's pane lists the posts linked to it: never for a
+    /// private project (posts never link to one) or the Buffer board.
+    pub fn shows_posts(&self, project_id: &str) -> bool {
+        self.projects.iter().any(|p| p.id == project_id && !p.private && p.source != "buffer")
+    }
+}
+
+/// An item finished in the last week that no post links to yet
+/// (`ShipLogService.ReadyToWrite`, Attention's "Ready to write about").
+/// Lockable projects never appear, unlocked or not: the plugin leaves them out.
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReadyItem {
+    pub id: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub key: String,
+    pub name: String,
+    pub done_at: String,
+}
+
+/// Attention lists this many; the rest are counted.
+pub const READY_SHOWN: usize = 8;
+
+/// A post linked to an item, with where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkedPost {
+    pub id: String,
+    pub title: String,
+    pub status: &'static str,
+    pub color: u32,
+}
+
+const STEP_LABELS: [&str; 4] = ["Local draft", "Draft on Dev.to", "Published", "Promoted"];
+const STEP_COLORS: [u32; 4] = [0xa1a1aa, 0x60a5fa, 0x4ade80, 0xc4b5fd];
+
+/// The local posts in a `PostService.List` reply that link to an item, as
+/// the Wails app's LinkedPosts lists them.
+pub fn linked_posts(list: &serde_json::Value, item_id: &str) -> Vec<LinkedPost> {
+    use serde_json::Value;
+    let rows = list.get("posts").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    rows.iter()
+        .filter(|r| r["local"].as_bool() == Some(true))
+        .filter(|r| r["planeItems"].as_array().is_some_and(|l| l.iter().any(|l| l["itemId"].as_str() == Some(item_id))))
+        .map(|r| {
+            let title = r["title"].as_str().unwrap_or("").trim();
+            let (status, color) = if r["gone"].as_bool() == Some(true) {
+                ("Gone from Dev.to", 0xf87171)
+            } else {
+                let promotions = r["promotions"].as_u64().unwrap_or(0) as usize;
+                let n = crate::posts_view::step(r["devtoId"].as_i64().unwrap_or(0) != 0, r["published"].as_bool() == Some(true), promotions);
+                (STEP_LABELS[n], STEP_COLORS[n])
+            };
+            LinkedPost {
+                id: r["id"].as_str().unwrap_or("").to_string(),
+                title: if title.is_empty() { "Untitled post".into() } else { title.to_string() },
+                status,
+                color,
+            }
+        })
+        .collect()
+}
+
 fn hex(s: &str) -> Option<u32> {
     let h = s.trim_start_matches('#');
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
@@ -376,5 +447,53 @@ mod tests {
         assert_eq!(synced_ago("2026-12-12T11:59:30Z", now), "just now");
         assert_eq!(synced_ago("2026-12-12T17:35:00+05:45", now), "10m ago");
         assert_eq!(synced_ago("2026-12-12T09:00:00.123456Z", now), "3h ago");
+    }
+
+    #[test]
+    fn rows_for_ready_items_and_where_posts_show() {
+        let it = |id: &str| Item { id: id.into(), state_id: "d".into(), ..Default::default() };
+        let snap = Snapshot {
+            projects: vec![
+                Project { id: "p1".into(), states: vec![st("d", "Done", "completed")], items: vec![it("a")], ..Default::default() },
+                Project { id: "p2".into(), private: true, locked: true, items: vec![it("b")], ..Default::default() },
+                Project { id: "buffer-plan".into(), source: "buffer".into(), items: vec![it("c")], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let r = snap.row_for("p1", "a").unwrap();
+        assert_eq!((r.item.id.as_str(), r.state.name.as_str()), ("a", "Done"));
+        assert!(snap.row_for("p2", "b").is_none(), "locked");
+        assert!(snap.row_for("p1", "zz").is_none());
+        assert!(snap.shows_posts("p1"));
+        assert!(!snap.shows_posts("p2") && !snap.shows_posts("buffer-plan") && !snap.shows_posts("nope"));
+        let ready: Vec<ReadyItem> = serde_json::from_value(serde_json::json!([
+            {"id": "a", "projectId": "p1", "projectName": "Web", "key": "WEB-1", "name": "Ship it", "doneAt": "2026-12-10T09:00:00Z"}
+        ]))
+        .unwrap();
+        assert_eq!((ready[0].project_id.as_str(), ready[0].done_at.as_str()), ("p1", "2026-12-10T09:00:00Z"));
+    }
+
+    #[test]
+    fn linked_posts_say_where_each_post_is() {
+        let list = serde_json::json!({"posts": [
+            {"id": "1", "title": "Local", "local": true, "devtoId": 0, "planeItems": [{"projectId": "p", "itemId": "i"}]},
+            {"id": "2", "title": " ", "local": true, "devtoId": 5, "planeItems": [{"itemId": "i"}]},
+            {"id": "3", "title": "Live", "local": true, "devtoId": 6, "published": true, "promotions": 2, "planeItems": [{"itemId": "i"}]},
+            {"id": "4", "title": "Gone", "local": true, "devtoId": 7, "gone": true, "planeItems": [{"itemId": "i"}]},
+            {"id": "5", "title": "Other", "local": true, "planeItems": [{"itemId": "j"}]},
+            {"id": "devto-8", "title": "Remote", "local": false, "planeItems": [{"itemId": "i"}]}
+        ]});
+        let got: Vec<(String, String, &str, u32)> =
+            linked_posts(&list, "i").into_iter().map(|p| (p.id, p.title, p.status, p.color)).collect();
+        assert_eq!(
+            got,
+            [
+                ("1".into(), "Local".into(), "Local draft", 0xa1a1aa),
+                ("2".into(), "Untitled post".into(), "Draft on Dev.to", 0x60a5fa),
+                ("3".into(), "Live".into(), "Promoted", 0xc4b5fd),
+                ("4".into(), "Gone".into(), "Gone from Dev.to", 0xf87171),
+            ]
+        );
+        assert!(linked_posts(&serde_json::json!({}), "i").is_empty());
     }
 }

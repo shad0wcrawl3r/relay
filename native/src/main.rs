@@ -155,6 +155,10 @@ struct PlaneView {
     blocks: Vec<html::Block>,
     loading: bool,
     error: Option<String>,
+    /// Attention's "Ready to write about": finished this week, in no post yet.
+    ready: Vec<plane::ReadyItem>,
+    /// The posts linked to the open item.
+    linked: Vec<plane::LinkedPost>,
 }
 
 impl Relay {
@@ -179,6 +183,8 @@ impl Relay {
             blocks,
             loading,
             error: None,
+            ready: vec![],
+            linked: vec![],
         };
         let plane = match core::Core::start() {
             Ok((core, events)) => {
@@ -347,7 +353,40 @@ impl Relay {
         }
         self.plane.snapshot = snap;
         self.refresh_rows();
+        if self.route == Route::Attention {
+            self.load_ready(cx);
+        }
         cx.notify();
+    }
+
+    /// Asks Ship for the items ready to write about. Local data only (the
+    /// snapshot and the post list); a failure just shows none.
+    fn load_ready(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let call = core.get::<Vec<plane::ReadyItem>>("ShipLogService.ReadyToWrite", vec![]);
+        cx.spawn(async move |this, cx| {
+            let ready = call.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.plane.ready = ready;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens a ready item, if it's still on the board.
+    fn open_ready(&mut self, r: &plane::ReadyItem, cx: &mut Context<Self>) {
+        match self.plane.snapshot.row_for(&r.project_id, &r.id) {
+            Some(row) => self.open(row, cx),
+            None => self.toast("That item isn't on the board any more.", false, false, cx),
+        }
+    }
+
+    /// Opens a linked post in the editor.
+    fn open_linked(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(Route::Posts, window, cx);
+        self.open_post(id, window, cx);
     }
 
     /// Recomputes the route's rows, keeping the open item if it's still there.
@@ -374,6 +413,9 @@ impl Relay {
         if self.route != route {
             self.route = route;
             self.refresh_rows();
+            if self.route == Route::Attention {
+                self.load_ready(cx);
+            }
         }
         self.inbox_open = false;
         if self.route != Route::Terminal || !self.focus_terminal(window, cx) {
@@ -532,10 +574,28 @@ impl Relay {
             "PlaneService.Detail",
             vec![row.item.project_id.clone().into(), row.item.id.clone().into()],
         );
+        // Posts never link to private projects or the Buffer board.
+        let posts = self.plane.snapshot.shows_posts(&row.item.project_id).then(|| core.call("PostService.List", vec![]));
+        let item_id = row.item.id.clone();
         self.plane.selected = Some(row);
         self.plane.blocks.clear();
+        self.plane.linked.clear();
         self.plane.loading = true;
         self.plane.error = None;
+        if let Some(posts) = posts {
+            cx.spawn(async move |this, cx| {
+                let Ok(list) = posts.await else { return };
+                this.update(cx, |this, cx| {
+                    // Only if the same item is still open.
+                    if this.plane.selected.as_ref().is_some_and(|s| s.item.id == item_id) {
+                        this.plane.linked = plane::linked_posts(&list, &item_id);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             let detail = detail.await;
             this.update(cx, |this, cx| {
@@ -658,7 +718,8 @@ impl Relay {
                             .text_color(rgb(t::TEXT))
                             .child(row.item.name.clone()),
                     )
-            }));
+            }))
+            .when(self.route == Route::Attention && !p.ready.is_empty(), |d| d.child(self.ready_section(cx)));
 
         let header = match &p.selected {
             Some(row) => {
@@ -703,9 +764,122 @@ impl Relay {
                     })
                     .child(html::render(&p.blocks, "desc", cx, |this: &mut Relay, index, value, _, cx| {
                         this.toggle(index, value, cx);
-                    })),
+                    }))
+                    .when(!p.linked.is_empty(), |d| d.child(self.linked_section(cx))),
             );
         div().flex().size_full().child(list).child(detail)
+    }
+
+    /// Attention's "Ready to write about": finished this week, in no post
+    /// yet. Clicking one opens it.
+    fn ready_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let ready = &self.plane.ready;
+        let now = jiff::Timestamp::now();
+        div()
+            .mt(px(14.))
+            .pt(px(10.))
+            .border_t_1()
+            .border_color(rgb(t::BORDER))
+            .child(
+                div()
+                    .px(px(18.))
+                    .pb(px(2.))
+                    .flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(0xc4b5fd)))
+                    .child(div().text_color(rgb(t::TEXT_STRONG)).text_size(px(12.)).child("Ready to write about"))
+                    .child(div().text_color(rgb(t::TEXT_DIM)).text_size(px(12.)).child(ready.len().to_string())),
+            )
+            .child(
+                div()
+                    .px(px(18.))
+                    .pb(px(6.))
+                    .text_color(rgb(t::TEXT_DIM))
+                    .text_size(px(11.))
+                    .child("Finished this week, not in a post yet"),
+            )
+            .children(ready.iter().take(plane::READY_SHOWN).enumerate().map(|(i, r)| {
+                let open = r.clone();
+                let done = plane::synced_ago(&r.done_at, now);
+                div()
+                    .id(("ready", i))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .mx(px(6.))
+                    .rounded(px(t::R_BUTTON))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(t::NAV_HOVER)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_ready(&open, cx)))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(div().flex_none().w(px(76.)).text_color(rgb(t::TEXT_DIM)).text_size(px(12.)).child(r.key.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(rgb(t::TEXT))
+                                    .child(r.name.clone()),
+                            ),
+                    )
+                    .child(div().pl(px(84.)).text_color(rgb(t::TEXT_DIM)).text_size(px(11.)).child(if done.is_empty() {
+                        r.project_name.clone()
+                    } else {
+                        format!("{} · done {done}", r.project_name)
+                    }))
+            }))
+            .when(ready.len() > plane::READY_SHOWN, |d| {
+                d.child(div().px(px(18.)).py(px(4.)).text_color(rgb(t::TEXT_DIM)).text_size(px(11.)).child(format!(
+                    "and {} more",
+                    ready.len() - plane::READY_SHOWN
+                )))
+            })
+    }
+
+    /// The posts linked to the open item, with where each one is; clicking
+    /// one opens it in the editor.
+    fn linked_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().text_color(rgb(t::TEXT_DIM)).text_size(px(12.)).child("Posts"))
+            .children(self.plane.linked.iter().enumerate().map(|(i, lp)| {
+                let id = lp.id.clone();
+                div()
+                    .id(("linked", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(t::R_BUTTON))
+                    .border_1()
+                    .border_color(rgb(t::BORDER))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(t::NAV_HOVER)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_linked(id.clone(), window, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(13.))
+                            .text_color(rgb(t::TEXT))
+                            .child(lp.title.clone()),
+                    )
+                    .child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(lp.color)))
+                    .child(div().flex_none().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(lp.status))
+            }))
     }
 
     fn main_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
