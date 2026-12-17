@@ -112,9 +112,17 @@ impl Relay {
             .cursor_pointer()
             .child("How to get a Buffer API key")
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.open_url(KEY_GUIDE)));
+        let app = s.buffer_app.as_ref().and_then(|f| self.buffer_app_card(f, crate::buffer_app::AppAt::Settings, "OAuth app", cx));
         div()
             .flex()
             .flex_col()
+            .when_some(app, |d, card| {
+                d.child(Self::row(
+                    "Buffer sign-in",
+                    "Which Buffer app Relay signs in with. Switching apps signs out of Buffer; connect again on the Buffer page.",
+                    card,
+                ))
+            })
             .child(Self::row(
                 "Buffer insights key (optional)",
                 "Buffer shares post metrics (impressions, reactions, clicks, LinkedIn included) only with a personal API key, not with apps that sign in with OAuth. Relay uses this key for metrics and nothing else, and keeps it in the system keychain.",

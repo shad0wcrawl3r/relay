@@ -58,6 +58,8 @@ pub struct SettingsView {
     /// Buffer's optional personal key, for post metrics only (masked).
     pub insights_key: Entity<TextInput>,
     pub insights_busy: bool,
+    /// The Buffer app card (Publishing).
+    pub buffer_app: Option<crate::buffer_app::BufferAppForm>,
     _subs: Vec<Subscription>,
 }
 
@@ -132,7 +134,11 @@ impl Relay {
                 this.update(cx, |this, cx| {
                     this.settings_loading = false;
                     match saved {
-                        Ok(v) => this.settings = Some(this.settings_view(v, tmux_conf, window, cx)),
+                        Ok(v) => {
+                            let mut view = this.settings_view(v, tmux_conf, window, cx);
+                            view.buffer_app = Some(this.new_buffer_app_form(crate::buffer_app::AppAt::Settings, window, cx));
+                            this.settings = Some(view);
+                        }
                         Err(e) => this.toast(format!("Couldn't load settings: {e:#}"), true, true, cx),
                     }
                     cx.notify();
@@ -181,6 +187,7 @@ impl Relay {
             clearing: false,
             insights_key,
             insights_busy: false,
+            buffer_app: None,
             _subs: subs,
         }
     }
@@ -228,7 +235,10 @@ impl Relay {
                     match res {
                         Ok(v) => {
                             this.apply_terminal_settings(&v);
-                            this.settings = Some(this.settings_view(v, tmux_conf, window, cx));
+                            let card = this.settings.as_mut().and_then(|s| s.buffer_app.take());
+                            let mut view = this.settings_view(v, tmux_conf, window, cx);
+                            view.buffer_app = card;
+                            this.settings = Some(view);
                             this.toast("Settings saved", false, false, cx);
                         }
                         Err(e) => {

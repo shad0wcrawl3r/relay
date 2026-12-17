@@ -382,6 +382,7 @@ impl Relay {
             return;
         }
         match name {
+            "buffer:signin" => self.guide_buffer_link(data.as_str().unwrap_or(""), cx),
             "buffer:failed" => {
                 let rows = data.as_array().cloned().unwrap_or_default();
                 if rows.is_empty() {
@@ -399,6 +400,7 @@ impl Relay {
                 cx.notify();
             }
             "buffer:changed" => {
+                self.guide_buffer_status(cx);
                 if let Some(v) = self.buffer.as_mut()
                     && data["connected"] == false
                 {

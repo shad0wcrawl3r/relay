@@ -9,6 +9,7 @@
 use gpui::{ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px, rgb, rgba};
 use serde_json::{Value, json};
 
+use crate::buffer_app::AppAt;
 use crate::posts_view::{button, str_of};
 use crate::theme as t;
 use crate::ui::input::{InputEvent, TextInput};
@@ -17,19 +18,22 @@ use crate::{Relay, Route};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Step {
     Welcome,
+    Buffer,
     Devto,
     Terminal,
     Done,
 }
 
 /// The steps, in order.
-pub const STEPS: [(Step, &str); 4] = [(Step::Welcome, "Welcome"), (Step::Devto, "Dev.to"), (Step::Terminal, "Terminal"), (Step::Done, "Done")];
+pub const STEPS: [(Step, &str); 5] =
+    [(Step::Welcome, "Welcome"), (Step::Buffer, "Buffer"), (Step::Devto, "Dev.to"), (Step::Terminal, "Terminal"), (Step::Done, "Done")];
 
 const DEVTO_KEYS: &str = "https://dev.to/settings/extensions";
 
 /// What's set up; None while it's being asked.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Known {
+    pub buffer: Option<bool>,
     pub devto: Option<bool>,
     /// The saved shell; "" when none is picked.
     pub shell: Option<String>,
@@ -38,6 +42,7 @@ pub struct Known {
 impl Known {
     pub fn done(&self, s: Step) -> bool {
         match s {
+            Step::Buffer => self.buffer == Some(true),
             Step::Devto => self.devto == Some(true),
             Step::Terminal => self.shell.as_deref().is_some_and(|s| !s.is_empty()),
             Step::Welcome | Step::Done => false,
@@ -45,14 +50,14 @@ impl Known {
     }
 
     fn all_known(&self) -> bool {
-        self.devto.is_some() && self.shell.is_some()
+        self.buffer.is_some() && self.devto.is_some() && self.shell.is_some()
     }
 }
 
 /// Where the guide opens: Welcome when nothing is set up, else the first
 /// step that isn't, else Done.
 pub fn resume_at(k: &Known) -> usize {
-    let services = [Step::Devto];
+    let services = [Step::Buffer, Step::Devto];
     if !services.iter().any(|s| k.done(*s)) {
         return 0;
     }
@@ -68,6 +73,12 @@ pub struct Guide {
     pub busy: bool,
     /// TerminalService.Shells' list.
     pub shells: Vec<Value>,
+    /// The Buffer account's name, once connected.
+    pub buffer_account: String,
+    /// A Buffer sign-in is waiting in the browser; its link, once sent.
+    pub buffer_connecting: bool,
+    pub buffer_link: String,
+    pub buffer_app: Option<crate::buffer_app::BufferAppForm>,
     _subs: Vec<Subscription>,
 }
 
@@ -121,9 +132,26 @@ impl Relay {
             _ => {}
         })];
         self.palette = None;
-        self.guide = Some(Guide { step: None, known: Known::default(), error: None, devto_key, busy: false, shells: vec![], _subs: subs });
+        self.guide = Some(Guide {
+            step: None,
+            known: Known::default(),
+            error: None,
+            devto_key,
+            busy: false,
+            shells: vec![],
+            buffer_account: String::new(),
+            buffer_connecting: false,
+            buffer_link: String::new(),
+            buffer_app: None,
+            _subs: subs,
+        });
+        let form = self.new_buffer_app_form(AppAt::Guide, window, cx);
+        if let Some(g) = self.guide.as_mut() {
+            g.buffer_app = Some(form);
+        }
         self.focus.focus(window, cx);
         cx.notify();
+        self.guide_buffer_status(cx);
 
         let settings = core.call("SettingsService.Get", vec![]);
         let shells = core.call("TerminalService.Shells", vec![]);
@@ -151,6 +179,7 @@ impl Relay {
 
     /// Hides the guide; it opens again at the next launch until finished.
     pub(crate) fn close_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guide_buffer_cancel(cx);
         self.guide = None;
         let route = self.route.clone();
         self.go(route, window, cx);
@@ -167,6 +196,7 @@ impl Relay {
             })
             .detach();
         }
+        self.guide_buffer_cancel(cx);
         self.guide = None;
         let route = then.unwrap_or_else(|| self.route.clone());
         self.go(route, window, cx);
@@ -178,6 +208,84 @@ impl Relay {
             g.step = Some(to.min(STEPS.len() - 1));
         }
         cx.notify();
+    }
+
+    /// Asks the Buffer plugin whether it's signed in, and as whom.
+    pub(crate) fn guide_buffer_status(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone().filter(|_| self.guide.is_some()) else { return };
+        let call = core.call("BufferService.Status", vec![]);
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            this.update(cx, |this, cx| {
+                let Some(g) = this.guide.as_mut() else { return };
+                let st = res.unwrap_or_default();
+                g.known.buffer = Some(st["connected"] == true);
+                g.buffer_account = str_of(&st, "account").to_string();
+                if g.step.is_none() && g.known.all_known() {
+                    g.step = Some(resume_at(&g.known));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Signs in to Buffer in the browser; the step ticks itself off.
+    fn guide_buffer_connect(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let Some(g) = self.guide.as_mut().filter(|g| !g.buffer_connecting) else { return };
+        g.buffer_connecting = true;
+        g.buffer_link.clear();
+        g.error = None;
+        cx.notify();
+        let call = core.call("BufferService.Connect", vec![]);
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            this.update(cx, |this, cx| {
+                let Some(g) = this.guide.as_mut() else { return };
+                g.buffer_connecting = false;
+                g.buffer_link.clear();
+                match res {
+                    Ok(st) => {
+                        g.known.buffer = Some(st["connected"] == true);
+                        g.buffer_account = str_of(&st, "account").to_string();
+                    }
+                    Err(e) => {
+                        let e = format!("{e:#}");
+                        if !e.contains("cancel") {
+                            g.error = Some(e);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ends a sign-in still waiting in the browser.
+    fn guide_buffer_cancel(&mut self, cx: &mut Context<Self>) {
+        let Some(g) = self.guide.as_mut().filter(|g| g.buffer_connecting) else { return };
+        g.buffer_connecting = false;
+        g.buffer_link.clear();
+        if let Some(core) = self.plane.core.clone() {
+            let call = core.call("BufferService.CancelConnect", vec![]);
+            cx.spawn(async move |_, _| {
+                let _ = call.await;
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// The Buffer plugin's sign-in link, to copy into another browser.
+    pub(crate) fn guide_buffer_link(&mut self, link: &str, cx: &mut Context<Self>) {
+        if let Some(g) = self.guide.as_mut().filter(|g| g.buffer_connecting) {
+            g.buffer_link = link.to_string();
+            cx.notify();
+        }
     }
 
     fn guide_save_devto(&mut self, cx: &mut Context<Self>) {
@@ -258,12 +366,80 @@ impl Relay {
                     .flex_col()
                     .gap(px(6.))
                     .text_color(rgb(t::TEXT_MUTED))
+                    .child("• Buffer: write and schedule posts for any of your channels, or promote your articles on LinkedIn.")
                     .child("• Dev.to: send drafts and publish from Relay.")
                     .child("• Terminal: the shell Relay's terminal runs."),
             )
             .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(
-                "Close it any time with Escape; it picks up where you left off. Buffer, Plane and the model provider are set up in the Relay app for now.",
+                "Close it any time with Escape; it picks up where you left off. Plane and the model provider are set up in the Relay app for now.",
             )),
+            Step::Buffer => {
+                let mut s = section("Connect Buffer", "Relay sends LinkedIn posts through your Buffer account. Nothing is posted until you review it.");
+                if g.known.done(Step::Buffer) {
+                    let who = if g.buffer_account.is_empty() { String::new() } else { format!(" as {}", g.buffer_account) };
+                    s = s.child(status(true, format!("Connected{who}")));
+                    if let Some(card) = g.buffer_app.as_ref().and_then(|f| self.buffer_app_card(f, AppAt::Guide, "Buffer app", cx)) {
+                        s = s.child(card);
+                    }
+                    return s;
+                }
+                s = s
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .text_color(rgb(t::TEXT_MUTED))
+                            .child("1. Click Connect. Buffer opens in your default browser.")
+                            .child("2. Sign in and approve Relay.")
+                            .child("3. Come back here; this step ticks itself off."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                button("guide-buffer-connect", if g.buffer_connecting { "Waiting for Buffer…" } else { "Connect Buffer" }, !g.buffer_connecting)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.guide_buffer_connect(cx))),
+                            )
+                            .when(g.buffer_connecting, |d| {
+                                d.child(button("guide-buffer-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.guide_buffer_cancel(cx))))
+                            }),
+                    );
+                if g.buffer_connecting {
+                    let link = g.buffer_link.clone();
+                    s = s.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .text_color(rgb(t::TEXT_DIM))
+                            .child("Wrong browser or profile? Copy the sign-in link and open it where you're signed in to Buffer.")
+                            .when(!link.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id("guide-buffer-copy")
+                                        .cursor_pointer()
+                                        .text_color(rgb(0x93c5fd))
+                                        .child("Copy sign-in link")
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.clone()));
+                                            this.toast("Sign-in link copied", false, false, cx);
+                                        })),
+                                )
+                            }),
+                    );
+                } else {
+                    s = s.child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(
+                        "Relay signs in with its own Buffer app. If Buffer says it's rate limited, or you'd rather use yours, set up your own app first, then Connect.",
+                    ));
+                    if let Some(card) = g.buffer_app.as_ref().and_then(|f| self.buffer_app_card(f, AppAt::Guide, "Use your own Buffer app (optional)", cx)) {
+                        s = s.child(card);
+                    }
+                }
+                s
+            }
             Step::Devto => {
                 let saved = g.known.done(Step::Devto);
                 let mut s = section(
@@ -487,17 +663,21 @@ mod tests {
     use super::*;
 
     fn known(devto: bool, shell: &str) -> Known {
-        Known { devto: Some(devto), shell: Some(shell.into()) }
+        Known { buffer: Some(false), devto: Some(devto), shell: Some(shell.into()) }
     }
 
     #[test]
     fn resumes_where_it_was_left() {
         // Nothing set up: Welcome, even with a shell (it has a default).
         assert_eq!(resume_at(&known(false, "/bin/zsh")), 0);
-        // Dev.to done, no shell yet: Terminal.
-        assert_eq!(STEPS[resume_at(&known(true, ""))].0, Step::Terminal);
+        // Dev.to done, Buffer not: Buffer, the first step that isn't set up.
+        assert_eq!(STEPS[resume_at(&known(true, ""))].0, Step::Buffer);
+        // Buffer and Dev.to done, no shell yet: Terminal.
+        let k = Known { buffer: Some(true), ..known(true, "") };
+        assert_eq!(STEPS[resume_at(&k)].0, Step::Terminal);
         // Everything: Done.
-        assert_eq!(STEPS[resume_at(&known(true, "/bin/zsh"))].0, Step::Done);
+        let k = Known { buffer: Some(true), ..known(true, "/bin/zsh") };
+        assert_eq!(STEPS[resume_at(&k)].0, Step::Done);
     }
 
     #[test]
@@ -505,6 +685,10 @@ mod tests {
         let k = known(true, "");
         assert!(k.done(Step::Devto) && !k.done(Step::Terminal) && !k.done(Step::Welcome) && !k.done(Step::Done));
         assert!(!Known::default().all_known());
-        assert!(Known { devto: Some(false), shell: Some(String::new()) }.all_known());
+        assert!(!Known { buffer: None, devto: Some(false), shell: Some(String::new()) }.all_known());
+        assert!(Known { buffer: Some(true), devto: Some(false), shell: Some(String::new()) }.all_known());
+        // Buffer set up, Dev.to not: Dev.to is next.
+        let k = Known { buffer: Some(true), devto: Some(false), shell: Some("/bin/zsh".into()) };
+        assert_eq!(STEPS[resume_at(&k)].0, Step::Devto);
     }
 }

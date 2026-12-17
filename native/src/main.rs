@@ -5,6 +5,7 @@
 //! description HTML drawn natively. Views not ported yet say which step
 //! brings them. Without relay-core the Plane views show a fixture.
 
+mod buffer_app;
 mod buffer_view;
 mod promote_view;
 mod promotions_view;
