@@ -12,6 +12,7 @@ mod promotions_view;
 mod post_meta;
 mod timeline_view;
 mod core;
+mod guide_plane;
 mod guide_view;
 mod html;
 mod insights_view;
@@ -371,6 +372,9 @@ impl Relay {
             self.toast(format!("Plane sync failed: {}", snap.error), true, true, cx);
         }
         self.plane.snapshot = snap;
+        if let Some(g) = self.guide.as_mut() {
+            g.known.plane = Some(self.plane.snapshot.connected);
+        }
         self.refresh_rows();
         if self.route == Route::Attention {
             self.load_ready(cx);

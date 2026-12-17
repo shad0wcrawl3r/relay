@@ -20,13 +20,20 @@ pub enum Step {
     Welcome,
     Buffer,
     Devto,
+    Plane,
     Terminal,
     Done,
 }
 
 /// The steps, in order.
-pub const STEPS: [(Step, &str); 5] =
-    [(Step::Welcome, "Welcome"), (Step::Buffer, "Buffer"), (Step::Devto, "Dev.to"), (Step::Terminal, "Terminal"), (Step::Done, "Done")];
+pub const STEPS: [(Step, &str); 6] = [
+    (Step::Welcome, "Welcome"),
+    (Step::Buffer, "Buffer"),
+    (Step::Devto, "Dev.to"),
+    (Step::Plane, "Plane"),
+    (Step::Terminal, "Terminal"),
+    (Step::Done, "Done"),
+];
 
 const DEVTO_KEYS: &str = "https://dev.to/settings/extensions";
 
@@ -35,6 +42,7 @@ const DEVTO_KEYS: &str = "https://dev.to/settings/extensions";
 pub struct Known {
     pub buffer: Option<bool>,
     pub devto: Option<bool>,
+    pub plane: Option<bool>,
     /// The saved shell; "" when none is picked.
     pub shell: Option<String>,
 }
@@ -44,20 +52,21 @@ impl Known {
         match s {
             Step::Buffer => self.buffer == Some(true),
             Step::Devto => self.devto == Some(true),
+            Step::Plane => self.plane == Some(true),
             Step::Terminal => self.shell.as_deref().is_some_and(|s| !s.is_empty()),
             Step::Welcome | Step::Done => false,
         }
     }
 
     fn all_known(&self) -> bool {
-        self.buffer.is_some() && self.devto.is_some() && self.shell.is_some()
+        self.buffer.is_some() && self.devto.is_some() && self.plane.is_some() && self.shell.is_some()
     }
 }
 
 /// Where the guide opens: Welcome when nothing is set up, else the first
 /// step that isn't, else Done.
 pub fn resume_at(k: &Known) -> usize {
-    let services = [Step::Buffer, Step::Devto];
+    let services = [Step::Buffer, Step::Devto, Step::Plane];
     if !services.iter().any(|s| k.done(*s)) {
         return 0;
     }
@@ -79,6 +88,7 @@ pub struct Guide {
     pub buffer_connecting: bool,
     pub buffer_link: String,
     pub buffer_app: Option<crate::buffer_app::BufferAppForm>,
+    pub plane: crate::guide_plane::PlaneSetup,
     _subs: Vec<Subscription>,
 }
 
@@ -132,9 +142,10 @@ impl Relay {
             _ => {}
         })];
         self.palette = None;
+        let plane = self.new_plane_setup(window, cx);
         self.guide = Some(Guide {
             step: None,
-            known: Known::default(),
+            known: Known { plane: Some(self.plane.snapshot.connected), ..Default::default() },
             error: None,
             devto_key,
             busy: false,
@@ -143,6 +154,7 @@ impl Relay {
             buffer_connecting: false,
             buffer_link: String::new(),
             buffer_app: None,
+            plane,
             _subs: subs,
         });
         let form = self.new_buffer_app_form(AppAt::Guide, window, cx);
@@ -368,10 +380,11 @@ impl Relay {
                     .text_color(rgb(t::TEXT_MUTED))
                     .child("• Buffer: write and schedule posts for any of your channels, or promote your articles on LinkedIn.")
                     .child("• Dev.to: send drafts and publish from Relay.")
+                    .child("• Plane: your boards and work items (optional).")
                     .child("• Terminal: the shell Relay's terminal runs."),
             )
             .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(
-                "Close it any time with Escape; it picks up where you left off. Plane and the model provider are set up in the Relay app for now.",
+                "Close it any time with Escape; it picks up where you left off. The model provider is set up in the Relay app for now.",
             )),
             Step::Buffer => {
                 let mut s = section("Connect Buffer", "Relay sends LinkedIn posts through your Buffer account. Nothing is posted until you review it.");
@@ -440,6 +453,7 @@ impl Relay {
                 }
                 s
             }
+            Step::Plane => self.plane_step_body(&g.plane, cx),
             Step::Devto => {
                 let saved = g.known.done(Step::Devto);
                 let mut s = section(
@@ -663,7 +677,7 @@ mod tests {
     use super::*;
 
     fn known(devto: bool, shell: &str) -> Known {
-        Known { buffer: Some(false), devto: Some(devto), shell: Some(shell.into()) }
+        Known { buffer: Some(false), devto: Some(devto), plane: Some(false), shell: Some(shell.into()) }
     }
 
     #[test]
@@ -672,11 +686,14 @@ mod tests {
         assert_eq!(resume_at(&known(false, "/bin/zsh")), 0);
         // Dev.to done, Buffer not: Buffer, the first step that isn't set up.
         assert_eq!(STEPS[resume_at(&known(true, ""))].0, Step::Buffer);
-        // Buffer and Dev.to done, no shell yet: Terminal.
-        let k = Known { buffer: Some(true), ..known(true, "") };
+        // Buffer, Dev.to and Plane done, no shell yet: Terminal.
+        let k = Known { buffer: Some(true), plane: Some(true), ..known(true, "") };
         assert_eq!(STEPS[resume_at(&k)].0, Step::Terminal);
-        // Everything: Done.
+        // Plane is skipped past while it isn't set up.
         let k = Known { buffer: Some(true), ..known(true, "/bin/zsh") };
+        assert_eq!(STEPS[resume_at(&k)].0, Step::Plane);
+        // Everything: Done.
+        let k = Known { buffer: Some(true), plane: Some(true), ..known(true, "/bin/zsh") };
         assert_eq!(STEPS[resume_at(&k)].0, Step::Done);
     }
 
@@ -685,10 +702,10 @@ mod tests {
         let k = known(true, "");
         assert!(k.done(Step::Devto) && !k.done(Step::Terminal) && !k.done(Step::Welcome) && !k.done(Step::Done));
         assert!(!Known::default().all_known());
-        assert!(!Known { buffer: None, devto: Some(false), shell: Some(String::new()) }.all_known());
-        assert!(Known { buffer: Some(true), devto: Some(false), shell: Some(String::new()) }.all_known());
+        assert!(!Known { buffer: None, ..known(false, "") }.all_known());
+        assert!(known(false, "").all_known());
         // Buffer set up, Dev.to not: Dev.to is next.
-        let k = Known { buffer: Some(true), devto: Some(false), shell: Some("/bin/zsh".into()) };
+        let k = Known { buffer: Some(true), ..known(false, "/bin/zsh") };
         assert_eq!(STEPS[resume_at(&k)].0, Step::Devto);
     }
 }
