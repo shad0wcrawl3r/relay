@@ -212,6 +212,13 @@ pub fn route_for_view(view: &str) -> Option<Route> {
     })
 }
 
+/// Whether a plugin with its own process claims `service` (on or off), so
+/// relay-core's own copy must stay quiet. relay-core is told at launch
+/// (`RELAY_PLANE_BY_PLUGIN` for PlaneService).
+pub fn exec_serves(reg: &Registry, service: &str) -> bool {
+    reg.plugins().iter().any(|p| !p.manifest.legacy_core && p.manifest.services.iter().any(|s| s == service))
+}
+
 /// The plugin with its own process that serves `method`, if it's on.
 pub fn serving_plugin(method: &str) -> Option<String> {
     match registry().route(method) {
@@ -234,6 +241,15 @@ pub fn check_core_call(method: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plane_is_served_by_its_plugin() {
+        assert!(exec_serves(catalog(), "PlaneService"));
+        assert!(exec_serves(catalog(), "ShipLogService"));
+        assert!(exec_serves(catalog(), "PostService"));
+        assert!(!exec_serves(catalog(), "SettingsService"));
+        assert!(!exec_serves(catalog(), "TerminalService"), "no plugin claims it");
+    }
 
     #[test]
     fn state_round_trips_flat() {
@@ -299,7 +315,9 @@ mod tests {
 
     #[test]
     fn core_calls_allowed() {
-        assert_eq!(check_core_call("PlaneService.Snapshot"), Ok(()));
+        // Plane is its plugin's now, which isn't running in tests.
+        assert!(check_core_call("PlaneService.Snapshot").unwrap_err().contains("relay.plane"));
+        assert_eq!(check_core_call("PrefsService.Get"), Ok(()));
         assert_eq!(check_core_call("SettingsService.Get"), Ok(()));
         assert_eq!(check_core_call("TerminalService.List"), Ok(()));
     }

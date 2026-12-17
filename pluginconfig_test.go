@@ -62,7 +62,9 @@ func TestPluginConfig(t *testing.T) {
 	}
 
 	// The prompts the plugin sends: the user's where set, else Relay's own; read-only.
-	config.Override(func(c *config.Config) { c.AI.Prompts = map[string]string{ai.PromptShipSocial: "Mine {limit}", ai.PromptShipArticle: "  "} })
+	config.Override(func(c *config.Config) {
+		c.AI.Prompts = map[string]string{ai.PromptShipSocial: "Mine {limit}", ai.PromptShipArticle: "  "}
+	})
 	v, err = s.ConfigGet("prompts")
 	if err != nil {
 		t.Fatal(err)

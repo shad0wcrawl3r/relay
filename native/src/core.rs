@@ -60,6 +60,10 @@ impl Core {
         let fd = theirs.as_raw_fd();
         let mut cmd = Command::new(&path);
         cmd.stdin(Stdio::null());
+        // The Plane plugin serves Plane: relay-core's own copy stays quiet.
+        if crate::plugins::exec_serves(crate::plugins::catalog(), "PlaneService") {
+            cmd.env("RELAY_PLANE_BY_PLUGIN", "1");
+        }
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             cmd.pre_exec(move || {

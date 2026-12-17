@@ -4,7 +4,8 @@
   "publisher": "Relay",
   "version": "0.1.0",
   "min_relay": "0.0.0",
-  "legacy_core": true,
+  "exec": "relay-plane",
+  "legacy_core": false,
   "services": [
     "PlaneService",
     "ShipLogService"
@@ -21,8 +22,32 @@
   "provides": [
     "plane-items"
   ],
+  "requires": [
+    {
+      "capability": "articles",
+      "optional": true
+    },
+    {
+      "capability": "buffer-planning",
+      "optional": true
+    }
+  ],
   "emits": [
     "plane:snapshot"
+  ],
+  "listens": [
+    "buffer:signin"
+  ],
+  "grants": [
+    "secret-rw:plane-oauth",
+    "secret:plane-client-secret",
+    "config:plane",
+    "config:agent",
+    "config:sync",
+    "config-rw:projects",
+    "config-rw:planning",
+    "config-rw:shiplog",
+    "config:prompts"
   ],
   "contributes": {
     "views": [

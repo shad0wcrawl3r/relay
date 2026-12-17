@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -42,6 +43,19 @@ func newPrefsService(ps *PlaneService) *PrefsService {
 		projects:    func() []plane.Project { return ps.client.Last().Projects },
 		path:        filepath.Join(config.AppDir(), "ui-prefs.json"),
 		pluginsPath: filepath.Join(config.AppDir(), "plugin-prefs.json"),
+	}
+}
+
+// pluginProjects reads the projects from the Plane plugin's board, for
+// when it serves PlaneService. Nothing on failure: a project route is then
+// saved as Attention.
+func pluginProjects(call pluginCaller) func() []plane.Project {
+	return func() []plane.Project {
+		var snap plane.Snapshot
+		if call(context.Background(), &snap, "PlaneService.Snapshot") != nil {
+			return nil
+		}
+		return snap.Projects
 	}
 }
 

@@ -207,7 +207,10 @@ user's secrets, or sends private projects to a model.
   promotions, never send, publish or delete; the Buffer plugin's
   `buffer-planning` gives the Plane plugin the experimental planning board's
   content items and tag and card edits (`native/crates/buffer/src/plan.rs`),
-  never posts or the sign-in. Plugins with `network` may ask
+  never posts or the sign-in. The Plane plugin's `plane-items` lists IDs,
+  keys and titles of items a post may link to, never from a private or
+  lockable project or module; the Dev.to plugin's `CreateDraft` (for Ship)
+  only makes a new local post. Plugins with `network` may ask
   Relay to open an https link in the browser.
 - Built-in plugins only may declare grants (`posts_dir`, `secret:<name>`,
   `secret-rw:<name>`) to share data with the Wails app: the posts folder,
@@ -245,7 +248,14 @@ user's secrets, or sends private projects to a model.
 
 - Plane's cached copy (`plane-cache.json`, encrypted) is for display only.
   Writes are refused, in the UI and in Go, until the first live sync replaces
-  it.
+  it. In the native app the Plane plugin (`relay-plane`) holds Plane instead:
+  its cache is in its own vault store (`plugin-data.json`, chunked under
+  `plugin/relay.plane/cache/`), with the same rule, and relay-core's Go copy
+  is started quiet (`RELAY_PLANE_BY_PLUGIN`): it loads no cache, never syncs
+  and sends no board, so the two can't race for the sign-in. relay-core
+  still keeps the lock table and the OS unlock prompt (`Locked.`). Locked
+  data the plugin fetched is redacted in the plugin before it reaches the
+  UI, the same way Go does it.
 - Buffer's cache is encrypted and dropped on sign-out.
 - The native app's remembered view and sidebar (`ui-prefs.json`, `uiprefs.go`)
   are encrypted too and hold only a view name and a project ID. A private

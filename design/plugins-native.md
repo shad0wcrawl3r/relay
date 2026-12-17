@@ -127,8 +127,12 @@ relay-core (`legacy_core`) can't answer yet.
 
 Each capability's methods are fixed by its provider:
 - `articles` (relay.devto): `List`, `Get`, `PublishedURL`, `PromotionURL`,
-  `RecordPromotion`, `Article`, `ArticleBody`, with PostService's JSON.
-  Sending, publishing and deleting aren't in it: they stay the user's.
+  `RecordPromotion`, `Article`, `ArticleBody`, `CreateDraft` (a new local
+  post only, for Ship), with PostService's JSON. Sending, publishing and
+  deleting aren't in it: they stay the user's.
+- `buffer-planning` (relay.buffer): the planning board's content items,
+  tags and card edits (`native/crates/buffer/src/plan.rs`).
+- `plane-items` (relay.plane): `Items`, the items a post may link to.
 
 Plugins with `network` may also open an https link in the browser
 (`Ctx::open_url`, for a sign-in page).
@@ -286,5 +290,27 @@ plugin's.
      steps that follow each other quickly load once, and locked projects
      never show. Plane cycles mark the days they start and end, and the weeks
      either side peek in, faded, to step to.
+   - **Plane is third:** `relay-plane` (`native/crates/plane`), switched
+     to `exec` on 2026-12-17. PlaneService and ShipLogService keep Go's
+     method names and JSON, so the native views' calls didn't change. The
+     sign-in is the shared `plane-oauth` entry (`secret-rw`; refresh rereads
+     it before minting), the client secret `secret:plane-client-secret`,
+     settings through `config:`/`config-rw:` grants. The display cache is
+     the plugin's own vault store, chunked (`cache/meta`, `cache/<n>`);
+     writes are refused until the first live sync. relay-core keeps the
+     lock table and the OS prompt (`Locked.State/Unlock/Lock/SetLockable`);
+     the plugin redacts with it and polls it every 10 s to notice expiry.
+     The app starts relay-core with `RELAY_PLANE_BY_PLUGIN=1` when a plugin
+     with its own process claims PlaneService (`plugins::exec_serves`), and
+     Go's PlaneService then stays quiet (no cache, sync or `plane:snapshot`);
+     PrefsService asks the plugin's board which projects are private. The
+     plugin's `plane:snapshot` reaches the board from `relay.plane` only.
+     Planning in Buffer moved with it, over the Buffer plugin's
+     `buffer-planning` (optional; `buffer:signin` reloads it). Its own
+     capability, `plane-items`, has one method, `Items`: IDs, keys and
+     titles of items a post may link to, never private, lockable or
+     Buffer-board ones. `Locked.Data` now only has what relay-core synced
+     itself, which in the native app is nothing; third-party plugins that
+     need locked items are a follow-up (ask the Plane plugin).
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

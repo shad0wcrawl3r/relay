@@ -374,6 +374,38 @@ struct Kept {
     keys: Vec<String>,
 }
 
+/// An item a post may link to, for the `plane-items` capability.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkableItem {
+    pub project_id: String,
+    pub project_name: String,
+    pub item_id: String,
+    pub key: String,
+    pub name: String,
+}
+
+/// The `plane-items` capability's methods (another plugin asks).
+pub const PLANE_ITEMS: &[&str] = &["Items"];
+
+/// Items a post may link to: never from a private or lockable project or
+/// module (unlocked or not), nor the Buffer board. IDs and titles only.
+pub fn linkable_items(snap: &Snapshot, locks: &Locks) -> Vec<LinkableItem> {
+    snap.projects
+        .iter()
+        .filter(|p| p.source != "buffer" && !p.private && !locks.lockable(&project_key(&p.identifier)))
+        .flat_map(|p| {
+            p.items.iter().filter(|it| !lockable_item(locks, p, it)).map(|it| LinkableItem {
+                project_id: p.id.clone(),
+                project_name: p.name.clone(),
+                item_id: it.id.clone(),
+                key: it.key.clone(),
+                name: it.name.clone(),
+            })
+        })
+        .collect()
+}
+
 pub struct ShipLogService {
     plane: Arc<PlaneService>,
     host: Arc<dyn Host>,
@@ -463,6 +495,14 @@ impl ShipLogService {
             .filter_map(|l| l["itemId"].as_str().map(str::to_string))
             .collect();
         Ok(ready_to_write(&self.plane.snapshot(), &self.plane.locks(), &linked, Timestamp::now()))
+    }
+
+    /// A `plane-items` capability call from another plugin.
+    pub fn plane_items(&self, method: &str) -> Result<Value, String> {
+        match method {
+            "Items" => to_json(&linkable_items(&self.plane.snapshot(), &self.plane.locks())),
+            _ => Err(format!("plane-items has no method {method}")),
+        }
     }
 
     pub fn handle(&self, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -644,6 +684,17 @@ mod tests {
         // The Wails app's copy, shown read-only in Settings → AI → Prompts.
         let go = include_str!("../../../../internal/ai/prompts.go");
         assert!(go.contains(&format!("const ShipArticleFormat = `{ARTICLE_FORMAT}`")));
+    }
+
+    #[test]
+    fn linkable_items_leave_out_lockable_private_and_buffer_work() {
+        let l = locks(&["project:ENG", "module:m1"]);
+        let ids: Vec<String> = linkable_items(&snap(), &l).into_iter().map(|i| i.item_id).collect();
+        assert_eq!(ids, ["w2", "w1", "w3", "w5", "w6"], "w4 is in a lockable module");
+        let mut s = snap();
+        s.projects[0].private = true;
+        assert!(linkable_items(&s, &locks(&[])).iter().all(|i| i.project_id == "p2"));
+        assert!(linkable_items(&snap(), &Locks::new(None, 0)).is_empty(), "no lock state: everything counts as lockable");
     }
 
     #[test]

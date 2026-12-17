@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shad0wcrawl3r/relay/internal/config"
@@ -44,7 +45,25 @@ func NewPlaneService() *PlaneService {
 	return &PlaneService{client: plane.New(), locks: plane.NewLocks(), kick: make(chan struct{}, 1)}
 }
 
+// planeByPlugin is set when relay-core runs for the native app and its Plane
+// plugin serves PlaneService (the app starts relay-core with
+// RELAY_PLANE_BY_PLUGIN=1). This copy then never loads its cache, syncs or
+// sends "plane:snapshot", so it can't overwrite the plugin's board or race
+// it for the sign-in. Core still holds the lock table (Locked.).
+var planeByPlugin atomic.Bool
+
+// emitSnapshot sends the board to the UI, unless the plugin serves it.
+func emitSnapshot(snap plane.Snapshot) {
+	if !planeByPlugin.Load() {
+		emit("plane:snapshot", snap)
+	}
+}
+
 func (s *PlaneService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	if planeByPlugin.Load() {
+		planeLog.Info("the Plane plugin serves Plane")
+		return nil
+	}
 	// Show the last synced board right away; the first poll replaces it.
 	s.client.LoadCache()
 	go s.poll(ctx)
@@ -71,7 +90,10 @@ func (s *PlaneService) watchLocks(ctx context.Context) {
 }
 
 func (s *PlaneService) emit() {
-	emit("plane:snapshot", s.Snapshot())
+	if planeByPlugin.Load() {
+		return
+	}
+	emitSnapshot(s.Snapshot())
 }
 
 func (s *PlaneService) poll(ctx context.Context) {
@@ -101,7 +123,7 @@ func (s *PlaneService) sync(ctx context.Context, force bool) plane.Snapshot {
 	}
 	s.plan.refresh(ctx)
 	snap = s.present(snap)
-	emit("plane:snapshot", snap)
+	emitSnapshot(snap)
 	return snap
 }
 
@@ -223,14 +245,14 @@ func (s *PlaneService) Connect(ctx context.Context) error {
 	// reloaded during sign-in (dev server) no longer holds this call.
 	snap := s.Snapshot()
 	snap.Syncing = true
-	emit("plane:snapshot", snap)
+	emitSnapshot(snap)
 	go s.sync(context.Background(), true)
 	return nil
 }
 
 func (s *PlaneService) Disconnect() error {
 	err := s.client.Disconnect()
-	emit("plane:snapshot", s.Snapshot())
+	emitSnapshot(s.Snapshot())
 	return err
 }
 

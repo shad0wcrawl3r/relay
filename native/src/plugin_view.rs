@@ -92,18 +92,50 @@ pub struct Wire {
 
 /// The nodes: saved positions, else laid out in columns by how deep each
 /// plugin sits in the flow.
-pub fn nodes(reg: &Registry, saved: &BTreeMap<String, [f32; 2]>) -> Vec<NodeBox> {
-    let ids: Vec<&str> = reg.plugins().iter().map(|p| p.manifest.id.as_str()).collect();
-    let flows = reg.flows();
-    let mut depth = vec![0usize; ids.len()];
-    for _ in 0..ids.len() {
-        for f in &flows {
-            let (Some(a), Some(b)) = (ids.iter().position(|i| *i == f.from), ids.iter().position(|i| *i == f.to)) else {
-                continue;
-            };
-            depth[b] = depth[b].max((depth[a] + 1).min(ids.len()));
+/// Each node's column: the longest path to it over the edges left once
+/// those closing a cycle are dropped (Plane and Dev.to, or Plane and Buffer,
+/// use each other). Back edges are found walking depth first in node order,
+/// so earlier nodes stay to the left.
+pub fn depths(n: usize, edges: &[(usize, usize)]) -> Vec<usize> {
+    // 0 unseen, 1 on the walk's path, 2 done.
+    fn walk(v: usize, edges: &[(usize, usize)], state: &mut [u8], keep: &mut Vec<(usize, usize)>) {
+        state[v] = 1;
+        for &(a, b) in edges.iter().filter(|e| e.0 == v) {
+            match state[b] {
+                0 => {
+                    keep.push((a, b));
+                    walk(b, edges, state, keep);
+                }
+                2 => keep.push((a, b)),
+                _ => {} // closes a cycle
+            }
+        }
+        state[v] = 2;
+    }
+    let mut state = vec![0u8; n];
+    let mut keep = Vec::new();
+    for v in 0..n {
+        if state[v] == 0 {
+            walk(v, edges, &mut state, &mut keep);
         }
     }
+    let mut depth = vec![0usize; n];
+    for _ in 0..n {
+        for &(a, b) in &keep {
+            depth[b] = depth[b].max(depth[a] + 1);
+        }
+    }
+    depth
+}
+
+pub fn nodes(reg: &Registry, saved: &BTreeMap<String, [f32; 2]>) -> Vec<NodeBox> {
+    let ids: Vec<&str> = reg.plugins().iter().map(|p| p.manifest.id.as_str()).collect();
+    let edges: Vec<(usize, usize)> = reg
+        .flows()
+        .iter()
+        .filter_map(|f| Some((ids.iter().position(|i| *i == f.from)?, ids.iter().position(|i| *i == f.to)?)))
+        .collect();
+    let depth = depths(ids.len(), &edges);
     let mut column_y: BTreeMap<usize, f32> = BTreeMap::new();
     reg.plugins()
         .iter()
@@ -657,6 +689,15 @@ mod tests {
         assert_eq!(devto.inputs[0], PortRow { name: "plane-items".into(), kind: NodeKind::Capability, optional: true });
         assert_eq!(devto.outputs[0].name, "articles");
         assert_eq!(plane.services, ["PlaneService", "ShipLogService"]);
+    }
+
+    #[test]
+    fn cycles_keep_their_first_node_left() {
+        // 0 ⇄ 1, 1 → 2 → 0, 3 alone.
+        let edges = [(0, 1), (1, 0), (1, 2), (2, 0)];
+        assert_eq!(depths(4, &edges), [0, 1, 2, 0]);
+        assert_eq!(depths(3, &[(1, 2), (0, 2), (0, 1)]), [0, 1, 2], "longest path");
+        assert_eq!(depths(2, &[(0, 0)]), [0, 0], "a self-loop");
     }
 
     #[test]

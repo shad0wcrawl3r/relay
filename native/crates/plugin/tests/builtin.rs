@@ -34,10 +34,9 @@ fn all_load_enabled() {
 #[test]
 fn routes() {
     let r = all();
-    let legacy = |id: &str| Route::LegacyCore(id.into());
-    assert_eq!(r.route("PlaneService.Snapshot"), legacy("relay.plane"));
+    assert_eq!(r.route("PlaneService.Snapshot"), Route::Plugin("relay.plane".into()));
     assert_eq!(r.route("PostService.List"), Route::Plugin("relay.devto".into()));
-    assert_eq!(r.route("ShipLogService.Draft"), legacy("relay.plane"));
+    assert_eq!(r.route("ShipLogService.Draft"), Route::Plugin("relay.plane".into()));
     assert_eq!(r.route("BufferService.Overview"), Route::Plugin("relay.buffer".into()));
     assert_eq!(r.route("SettingsService.Get"), Route::Core);
     assert_eq!(r.route("TerminalService.List"), Route::Unknown);
@@ -61,6 +60,8 @@ fn buffer_needs_devto() {
     let reason = "needs articles, which no plugin provides".to_string();
     assert_eq!(r.get("relay.buffer").unwrap().disabled, Some(reason.clone()));
     assert_eq!(r.route("BufferService.Overview"), Route::Disabled { id: "relay.buffer".into(), reason });
+    // Plane only uses articles if it's there (Ship, Ready to write about).
+    assert_eq!(r.get("relay.plane").unwrap().disabled, None);
 }
 
 #[test]
@@ -73,7 +74,9 @@ fn refused_as_third_party() {
 #[test]
 fn flow_graph() {
     let g = all().graph();
-    assert_eq!(g.consumers("capability:articles"), ["plugin:relay.buffer"]);
+    assert_eq!(g.consumers("capability:articles"), ["plugin:relay.plane", "plugin:relay.buffer"]);
+    assert_eq!(g.consumers("capability:buffer-planning"), ["plugin:relay.plane"]);
+    assert_eq!(g.consumers("event:buffer:signin"), ["plugin:relay.plane"]);
     assert_eq!(g.producers("capability:articles"), ["plugin:relay.devto"]);
     assert_eq!(g.consumers("capability:plane-items"), ["plugin:relay.devto"]);
     assert!(g.edges.iter().any(|e| e.from == "capability:plane-items" && e.optional));

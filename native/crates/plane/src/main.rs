@@ -101,6 +101,7 @@ fn main() {
         match method.split_once('.') {
             Some(("PlaneService", m)) => svc.handle(m, &args),
             Some(("ShipLogService", m)) => ship.handle(m, &args),
+            Some(("plane-items", m)) => ship.plane_items(m),
             Some(("Relay", "Event")) => {
                 // Buffer signed in or out: the planning board comes and goes with it.
                 if args.first().and_then(Value::as_str) == Some("buffer:signin") {

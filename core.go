@@ -85,6 +85,9 @@ func main() {
 		os.Exit(2)
 	}
 
+	// The app says so when its Plane plugin serves PlaneService.
+	planeByPlugin.Store(os.Getenv("RELAY_PLANE_BY_PLUGIN") == "1")
+
 	srv := rpc.NewServer()
 	appHost = coreHost{srv}
 	svc := newServices()
@@ -93,7 +96,11 @@ func main() {
 	}
 	srv.Register("Core", &CoreService{srv})
 	// Only the native app has plugins, so the Wails app doesn't serve this.
-	srv.Register("PluginHostService", newPluginHostService(svc.ai, svc.posts, svc.plane))
+	host := newPluginHostService(svc.ai, svc.posts, svc.plane)
+	srv.Register("PluginHostService", host)
+	if planeByPlugin.Load() {
+		svc.prefs.projects = pluginProjects(host.call)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

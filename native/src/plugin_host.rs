@@ -499,6 +499,7 @@ impl Relay {
                 let calls = this
                     .update(cx, |this, cx| {
                         this.plugin_event(&from, &name, &data, cx);
+                        this.plane_event(&from, &name, &data, cx);
                         let reg = plugins::registry();
                         live()
                             .iter()

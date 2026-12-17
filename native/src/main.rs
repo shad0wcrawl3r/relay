@@ -346,6 +346,16 @@ impl Relay {
         .detach();
     }
 
+    /// The Plane plugin's new board.
+    pub(crate) fn plane_event(&mut self, from: &str, name: &str, data: &serde_json::Value, cx: &mut Context<Self>) {
+        if from != "relay.plane" || name != "plane:snapshot" {
+            return;
+        }
+        if let Ok(snap) = serde_json::from_value::<plane::Snapshot>(data.clone()) {
+            self.set_snapshot(snap, cx);
+        }
+    }
+
     fn set_snapshot(&mut self, snap: plane::Snapshot, cx: &mut Context<Self>) {
         // A sync that newly fails says so once; the sidebar keeps showing it.
         if !snap.error.is_empty() && snap.error != self.plane.snapshot.error {
