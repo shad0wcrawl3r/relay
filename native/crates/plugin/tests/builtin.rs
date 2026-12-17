@@ -76,7 +76,9 @@ fn flow_graph() {
     let g = all().graph();
     assert_eq!(g.consumers("capability:articles"), ["plugin:relay.plane", "plugin:relay.buffer"]);
     assert_eq!(g.consumers("capability:buffer-planning"), ["plugin:relay.plane"]);
-    assert_eq!(g.consumers("event:buffer:signin"), ["plugin:relay.plane"]);
+    assert_eq!(g.consumers("event:buffer:changed"), ["plugin:relay.plane"]);
+    // The sign-in link goes to the UI only, not to other plugins.
+    assert!(g.consumers("event:buffer:signin").is_empty());
     assert_eq!(g.producers("capability:articles"), ["plugin:relay.devto"]);
     assert_eq!(g.consumers("capability:plane-items"), ["plugin:relay.devto"]);
     assert!(g.edges.iter().any(|e| e.from == "capability:plane-items" && e.optional));

@@ -104,7 +104,7 @@ fn main() {
             Some(("plane-items", m)) => ship.plane_items(m),
             Some(("Relay", "Event")) => {
                 // Buffer signed in or out: the planning board comes and goes with it.
-                if args.first().and_then(Value::as_str) == Some("buffer:signin") {
+                if args.first().and_then(Value::as_str) == Some("buffer:changed") {
                     svc.reload_plan();
                 }
                 Ok(Value::Null)
