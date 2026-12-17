@@ -18,7 +18,7 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Server};
 use tonic::{Request, Response, Status};
 
-use crate::process::{AddSecret, CheckSecret, LockState, bind, channel};
+use crate::process::{AddSecret, CheckSecret, LockState, UnlockMethod, bind, channel};
 use crate::proto::host_client::HostClient;
 use crate::proto::plugin_server::{Plugin, PluginServer};
 use crate::proto::{self, PROTOCOL};
@@ -104,7 +104,8 @@ impl Ctx {
     /// What's lockable and what's unlocked until when (needs `locked_data`).
     pub fn locked_state(&self) -> Result<LockState, String> {
         let r = self.run(|mut h| async move { h.locked_state(proto::Empty {}).await })?;
-        Ok(LockState { lockable: r.lockable, unlocked: r.unlocked.into_iter().collect(), auto_lock_minutes: r.auto_lock_minutes })
+        let method = UnlockMethod { available: r.unlock_available, biometry: r.unlock_biometry, label: r.unlock_label };
+        Ok(LockState { lockable: r.lockable, unlocked: r.unlocked.into_iter().collect(), auto_lock_minutes: r.auto_lock_minutes, method })
     }
 
     /// Asks the OS to confirm the device owner, then unlocks `key`

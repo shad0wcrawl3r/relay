@@ -94,7 +94,7 @@ impl Core for FakeCore {
     fn locked_state(&self) -> Result<LockState, String> {
         self.record("locked_state".into());
         let unlocked = self.unlocked.lock().unwrap().iter().map(|k| (k.clone(), 1_700_000_000_000)).collect();
-        Ok(LockState { lockable: vec!["project:ENG".into()], unlocked, auto_lock_minutes: 15 })
+        Ok(LockState { lockable: vec!["project:ENG".into()], unlocked, auto_lock_minutes: 15, ..Default::default() })
     }
     fn locked_unlock(&self, plugin_id: &str, key: &str, name: &str) -> Result<(), String> {
         self.record(format!("unlock {plugin_id} {key} {name}"));

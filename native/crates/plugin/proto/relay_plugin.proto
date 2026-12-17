@@ -154,6 +154,11 @@ message LockState {
   // Unlocked key → when its unlock expires, Unix milliseconds.
   map<string, int64> unlocked = 2;
   uint32 auto_lock_minutes = 3;
+  // How unlocking verifies the user: whether it can, the biometry
+  // ("touchid", "faceid", "opticid" or "") and a label for the button.
+  bool unlock_available = 4;
+  string unlock_biometry = 5;
+  string unlock_label = 6;
 }
 
 message UnlockRequest {

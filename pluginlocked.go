@@ -7,6 +7,7 @@ import (
 
 	"github.com/shad0wcrawl3r/relay/internal/config"
 	"github.com/shad0wcrawl3r/relay/internal/plane"
+	"github.com/shad0wcrawl3r/relay/internal/unlock"
 )
 
 // The core side of the gate's Locked. methods (design/plugins-native.md §4):
@@ -25,6 +26,8 @@ type PluginLockState struct {
 	Unlocked map[string]int64 `json:"unlocked"`
 	// AutoLockMinutes is how long an unlock lasts.
 	AutoLockMinutes int `json:"autoLockMinutes"`
+	// Method is how unlocking verifies the user (Touch ID, password…).
+	Method unlock.Method `json:"method"`
 }
 
 func (s *PluginHostService) lockedPlane() (*PlaneService, error) {
@@ -41,7 +44,7 @@ func (s *PluginHostService) LockedState() (PluginLockState, error) {
 		return PluginLockState{}, err
 	}
 	c := config.GetConfig()
-	st := PluginLockState{Lockable: append([]string{}, c.Privacy.Locked...), Unlocked: map[string]int64{}, AutoLockMinutes: c.Privacy.AutoLockMinutes}
+	st := PluginLockState{Lockable: append([]string{}, c.Privacy.Locked...), Unlocked: map[string]int64{}, AutoLockMinutes: c.Privacy.AutoLockMinutes, Method: unlock.Available()}
 	if st.AutoLockMinutes <= 0 {
 		st.AutoLockMinutes = 15
 	}

@@ -128,12 +128,24 @@ const NO_LOCKED: &str = "Relay can't serve locked data here";
 
 /// What's lockable and what's unlocked (`Locked.State`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct LockState {
     pub lockable: Vec<String>,
     /// Unlocked key → when its unlock expires, Unix milliseconds.
     pub unlocked: std::collections::BTreeMap<String, i64>,
     pub auto_lock_minutes: u32,
+    /// How unlocking verifies the user.
+    pub method: UnlockMethod,
+}
+
+/// How `Locked.Unlock` verifies the user, as Go's `unlock.Method`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct UnlockMethod {
+    pub available: bool,
+    /// "touchid", "faceid", "opticid" or "".
+    pub biometry: String,
+    pub label: String,
 }
 
 /// A plugin's events: (name, data).
@@ -631,6 +643,9 @@ impl Host for HostService {
             lockable: st.lockable,
             unlocked: st.unlocked.into_iter().collect(),
             auto_lock_minutes: st.auto_lock_minutes,
+            unlock_available: st.method.available,
+            unlock_biometry: st.method.biometry,
+            unlock_label: st.method.label,
         }))
     }
 
@@ -744,7 +759,8 @@ mod tests {
 
     #[test]
     fn lock_state_reads_go_json() {
-        let st: LockState = serde_json::from_str(r#"{"lockable":["project:ENG"],"unlocked":{"project:ENG":1765972800000},"autoLockMinutes":15}"#).unwrap();
+        let st: LockState = serde_json::from_str(r#"{"lockable":["project:ENG"],"unlocked":{"project:ENG":1765972800000},"autoLockMinutes":15,"method":{"available":true,"biometry":"touchid","label":"Unlock with Touch ID"}}"#).unwrap();
+        assert_eq!(st.method.label, "Unlock with Touch ID");
         assert_eq!(st.lockable, ["project:ENG"]);
         assert_eq!(st.unlocked.get("project:ENG"), Some(&1765972800000));
         assert_eq!(st.auto_lock_minutes, 15);
