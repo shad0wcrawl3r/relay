@@ -4641,6 +4641,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-plane"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "jiff",
+ "regex",
+ "relay-plugin",
+ "serde",
+ "serde_json",
+ "tiny_http",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "relay-plugin"
 version = "0.0.0"
 dependencies = [

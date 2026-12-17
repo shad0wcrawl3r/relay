@@ -1,0 +1,22 @@
+[package]
+name = "relay-plane"
+version = "0.1.0"
+edition = "2024"
+description = "Relay's Plane plugin: the app-installation sign-in, Plane's REST API, locks, the display cache and Ship."
+
+[[bin]]
+name = "relay-plane"
+path = "src/main.rs"
+
+[dependencies]
+relay-plugin = { path = "../plugin" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jiff = { version = "0.2", features = ["serde"] }
+ureq = { version = "3", features = ["json"] }
+url = "2"
+getrandom = "0.3"
+tiny_http = "0.12"
+regex = "1"
+
+[dev-dependencies]
