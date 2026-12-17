@@ -19,6 +19,36 @@ pub struct Insights {
     pub data: Option<Value>,
     pub loading: bool,
     pub error: Option<String>,
+    /// Picking a Buffer post made outside Promote to link (promotionlink.go).
+    pub linking: Option<Linking>,
+}
+
+pub struct Linking {
+    /// BufferService.LinkCandidates; None while Buffer is asked.
+    pub list: Option<Vec<Value>>,
+    pub error: Option<String>,
+    /// The Buffer post being linked.
+    pub busy: String,
+}
+
+/// Candidates that mention the article, then the rest (the plugin sorts
+/// them so; this only splits).
+pub fn split_candidates(list: &[Value]) -> (Vec<&Value>, Vec<&Value>) {
+    list.iter().partition(|c| c["mentions"] == true)
+}
+
+/// A candidate's first line: channel, and when it went or goes out.
+pub fn candidate_line(c: &Value, now: jiff::Timestamp) -> String {
+    let who = [str_of(c, "channel"), str_of(c, "service"), "Buffer"].into_iter().find(|s| !s.is_empty()).unwrap_or("Buffer");
+    let when = if str_of(c, "status") == "sent" {
+        let ago = crate::plane::synced_ago(str_of(c, "sentAt"), now);
+        if ago.is_empty() { "sent".to_string() } else { format!("sent {ago}") }
+    } else if let Ok(due) = str_of(c, "dueAt").parse::<jiff::Timestamp>() {
+        format!("scheduled {}", due.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d, %H:%M"))
+    } else {
+        str_of(c, "status").to_string()
+    };
+    format!("{who} · {when}")
 }
 
 /// Shown first, in this order, when Buffer reports them.
@@ -75,7 +105,7 @@ pub fn devto_rows(data: &Value) -> Option<Vec<(&'static str, String)>> {
 pub fn buffer_note(data: &Value) -> Option<(String, bool)> {
     Some(match str_of(data, "buffer") {
         "ok" => return None,
-        "none" => ("No promotions yet.".into(), false),
+        "none" => ("No promotions yet. Posted about it outside Promote? Link that Buffer post to see its numbers here.".into(), false),
         "not-connected" => ("Connect Buffer on the Buffer page to see how promotions did.".into(), false),
         "needs-key" => (
             "Buffer only shares post metrics with a personal API key, not with apps that sign in with OAuth. Add one to see impressions, reactions and clicks, LinkedIn included.".into(),
@@ -126,6 +156,7 @@ impl Relay {
             data: None,
             loading: false,
             error: None,
+            linking: None,
         });
         self.open_post_dialog(Dialog::Insights, window, cx);
         self.load_insights(false, cx);
@@ -159,6 +190,160 @@ impl Relay {
         .detach();
     }
 
+    fn start_linking(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let Some(ins) = self.posts.as_mut().and_then(|v| v.insights.as_mut()) else { return };
+        ins.linking = Some(Linking { list: None, error: None, busy: String::new() });
+        let post_id = ins.post_id.clone();
+        let call = core.call("BufferService.LinkCandidates", vec![json!(post_id)]);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            this.update(cx, |this, cx| {
+                let Some(l) = this
+                    .posts
+                    .as_mut()
+                    .and_then(|v| v.insights.as_mut())
+                    .filter(|i| i.post_id == post_id)
+                    .and_then(|i| i.linking.as_mut())
+                else {
+                    return;
+                };
+                match res {
+                    Ok(v) => l.list = Some(v.as_array().cloned().unwrap_or_default()),
+                    Err(e) => l.error = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Links a Buffer post to the article: it becomes an ordinary promotion.
+    fn link_candidate(&mut self, buffer_id: String, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let Some(ins) = self.posts.as_mut().and_then(|v| v.insights.as_mut()) else { return };
+        let Some(l) = ins.linking.as_mut().filter(|l| l.busy.is_empty()) else { return };
+        l.busy = buffer_id.clone();
+        let post_id = ins.post_id.clone();
+        let call = core.call("BufferService.LinkPromotion", vec![json!(post_id), json!(buffer_id)]);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            this.update(cx, |this, cx| {
+                let Some(v) = this.posts.as_mut() else { return };
+                match res {
+                    Ok(p) => {
+                        // The editor's copy gets the new promotion too.
+                        if let Some(o) = v.open.as_mut().filter(|o| str_of(&o.post, "id") == post_id) {
+                            o.post["promotions"] = p["promotions"].clone();
+                        }
+                        if let Some(ins) = v.insights.as_mut().filter(|i| i.post_id == post_id) {
+                            ins.linking = None;
+                        }
+                        this.toast("Buffer post linked. Its metrics show here once Buffer has them.", false, false, cx);
+                        this.refresh_post_list(cx);
+                        this.load_insights(true, cx);
+                    }
+                    Err(e) => {
+                        if let Some(l) = v.insights.as_mut().and_then(|i| i.linking.as_mut()) {
+                            l.busy.clear();
+                        }
+                        this.toast(format!("Couldn't link the post: {e:#}"), true, false, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn link_picker(&self, l: &Linking, cx: &mut Context<Self>) -> gpui::Div {
+        let now = jiff::Timestamp::now();
+        let small = |s: String| div().text_size(px(11.)).text_color(rgb(t::TEXT_MUTED)).child(s);
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(t::R_BUTTON))
+            .border_1()
+            .border_color(rgb(t::BORDER))
+            .bg(rgb(t::BG))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(px(12.)).text_color(rgb(t::TEXT_STRONG)).child("Recent Buffer posts not linked to an article"))
+                    .child(button("link-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(i) = this.posts.as_mut().and_then(|v| v.insights.as_mut()) {
+                            i.linking = None;
+                        }
+                        cx.notify();
+                    }))),
+            )
+            .when_some(l.error.clone(), |d, e| d.child(div().text_size(px(12.)).text_color(rgb(t::DANGER)).child(e)));
+        let Some(list) = &l.list else {
+            return d.when(l.error.is_none(), |d| d.child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("Looking in Buffer…")));
+        };
+        if list.is_empty() {
+            return d.child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("No recent sent or scheduled posts that aren't linked already."));
+        }
+        let (mentions, others) = split_candidates(list);
+        let row = |c: &Value, cx: &mut Context<Self>| {
+            let id = str_of(c, "bufferId").to_string();
+            let busy = l.busy == id;
+            let text = str_of(c, "text");
+            div()
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(t::R_BUTTON))
+                .border_1()
+                .border_color(rgb(t::BORDER))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_size(px(11.)).text_color(rgb(t::TEXT_DIM)).child(candidate_line(c, now)))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(t::TEXT_MUTED))
+                                .line_clamp(2)
+                                .child(if text.is_empty() { "(no text)".to_string() } else { text.to_string() }),
+                        ),
+                )
+                .child(button(format!("link-{id}"), if busy { "Linking…" } else { "Link" }, false).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| this.link_candidate(id.clone(), cx),
+                )))
+        };
+        if !mentions.is_empty() {
+            d = d.child(small("Mention this article".into()));
+            for c in &mentions {
+                d = d.child(row(c, cx));
+            }
+        }
+        if !others.is_empty() {
+            d = d.child(small(if mentions.is_empty() {
+                "Recent posts (none has this article's link; Buffer may have shortened it)".into()
+            } else {
+                "Other recent posts".into()
+            }));
+            for c in &others {
+                d = d.child(row(c, cx));
+            }
+        }
+        d
+    }
+
     fn insights_to_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_post_dialog(window, cx);
         self.settings_tab = "Publishing";
@@ -181,7 +366,15 @@ impl Relay {
                 Some(rows) => div().flex().flex_wrap().gap(px(8.)).children(rows.into_iter().map(|(l, v)| stat(l, v))),
                 None => div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("Not in the last Dev.to sync yet."),
             };
-            let mut promos = div().flex().flex_col().gap(px(8.)).child(heading("Promotions"));
+            let can_link = str_of(data, "buffer") != "not-connected" && ins.linking.is_none();
+            let mut promos = div().flex().flex_col().gap(px(8.)).child(
+                div().flex().items_center().child(div().flex_1().child(heading("Promotions"))).when(can_link, |d| {
+                    d.child(button("insights-link", "Link a Buffer post", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_linking(cx))))
+                }),
+            );
+            if let Some(l) = &ins.linking {
+                promos = promos.child(self.link_picker(l, cx));
+            }
             match buffer_note(data) {
                 Some((text, settings)) => {
                     promos = promos.child(div().text_size(px(12.)).text_color(rgb(t::TEXT_MUTED)).child(text)).when(settings, |d| {
@@ -289,6 +482,17 @@ mod tests {
         assert!(devto_rows(&json!({"devto": null})).is_none());
         let d = devto_rows(&json!({"devto": {"views": 1234, "reactions": 5, "comments": 0}})).unwrap();
         assert_eq!(d[0], ("Views", "1.2K".into()));
+    }
+
+    #[test]
+    fn candidates_mentioning_the_article_first() {
+        let list = vec![json!({"bufferId": "a", "mentions": false}), json!({"bufferId": "b", "mentions": true})];
+        let (m, o) = split_candidates(&list);
+        assert_eq!((m[0]["bufferId"].as_str(), o[0]["bufferId"].as_str()), (Some("b"), Some("a")));
+        let now: jiff::Timestamp = "2026-12-17T12:00:00Z".parse().unwrap();
+        assert_eq!(candidate_line(&json!({"channel": "Me", "status": "sent", "sentAt": "2026-12-15T12:00:00Z"}), now), "Me · sent 2d ago");
+        assert_eq!(candidate_line(&json!({"service": "linkedin", "status": "sending"}), now), "linkedin · sending");
+        assert!(candidate_line(&json!({"status": "scheduled", "dueAt": "2026-12-20T09:00:00Z"}), now).starts_with("Buffer · scheduled "));
     }
 
     #[test]

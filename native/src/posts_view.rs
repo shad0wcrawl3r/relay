@@ -50,6 +50,8 @@ pub enum Dialog {
     Promote,
     /// How a published post did (insights_view.rs).
     Insights,
+    /// The article's promotions as Buffer has them (promotions_view.rs).
+    Promotions,
     // post_meta.rs:
     Series,
     AiUse,
@@ -83,6 +85,7 @@ pub struct PostsView {
     pub image: Entity<TextInput>,
     pub promote: Option<crate::promote_view::Promote>,
     pub insights: Option<crate::insights_view::Insights>,
+    pub promotions: Option<crate::promotions_view::Promotions>,
     pub promo_text: Entity<TextEditor>,
     pub promo_due: Entity<TextInput>,
     /// The follow-ups' texts (promote_view::FOLLOW_UP_DAYS).
@@ -303,6 +306,7 @@ impl Relay {
             image,
             promote: None,
             insights: None,
+            promotions: None,
             promo_text,
             promo_due,
             promo_follow,
@@ -807,6 +811,7 @@ impl Relay {
         v.dialog = None;
         v.promote = None;
         v.insights = None;
+        v.promotions = None;
         if let Some(o) = &v.open {
             o.body.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -1169,6 +1174,18 @@ impl Relay {
                 };
                 d.child(div().text_color(rgb(0xfbbf24)).child(todo))
             });
+        let promoted = o.post["promotions"].as_array().map_or(0, Vec::len);
+        if promoted > 0 && !gone {
+            footer = footer.child(
+                div()
+                    .id("post-promotions")
+                    .cursor_pointer()
+                    .text_color(rgb(t::TEXT_MUTED))
+                    .hover(|d| d.text_color(rgb(t::TEXT_STRONG)))
+                    .child(crate::promotions_view::promoted_label(promoted))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_promotions(window, cx))),
+            );
+        }
         let mut actions = div().ml_auto().flex().items_center().gap(px(10.));
         if !gone {
             if sent {
@@ -1280,6 +1297,7 @@ impl Relay {
         let (title, text, actions): (&str, String, gpui::Div) = match d {
             Dialog::Promote => return self.promote_dialog(cx),
             Dialog::Insights => return self.insights_dialog(cx),
+            Dialog::Promotions => return self.promotions_dialog(cx),
             Dialog::Series | Dialog::AiUse | Dialog::PlaneLinks | Dialog::Details | Dialog::Unpublish | Dialog::DevtoDelete { .. } => return None,
             Dialog::Publish => (
                 "Publish on Dev.to?",
