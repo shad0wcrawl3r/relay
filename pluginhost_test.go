@@ -52,7 +52,7 @@ func TestPluginHostValues(t *testing.T) {
 
 func TestPluginHostRefusesOtherKeys(t *testing.T) {
 	s := testPluginHost(t)
-	for _, k := range []string{"", "data-key", "plane-oauth", "plugin/", "plugin/acme", "plugin/Acme/x", "plugin/acme/", "plugin/acme/a\nb", "ai-openai"} {
+	for _, k := range []string{"", "data-key", "ai-anthropic", "plugin/", "plugin/acme", "plugin/Acme/x", "plugin/acme/", "plugin/acme/a\nb", "ai-openai"} {
 		if _, err := s.VaultGet(k); err == nil {
 			t.Errorf("VaultGet(%q) accepted", k)
 		}
@@ -79,8 +79,18 @@ func TestPluginHostGrantedSecretsAreReadOnly(t *testing.T) {
 	if err := s.SecretSet("devto-api-key", "x"); err == nil {
 		t.Fatal("a plugin overwrote Relay's Dev.to key")
 	}
-	if _, err := s.SecretGet("plane-oauth"); err == nil {
+	if _, err := s.SecretGet("ai-openai"); err == nil {
 		t.Fatal("read an entry no plugin is granted")
+	}
+	if err := s.SecretSet("plane-client-secret", "x"); err == nil {
+		t.Fatal("a plugin overwrote the Plane app's secret")
+	}
+	// The Plane sign-in is the Plane plugin's to mint and replace.
+	if err := s.SecretSet("plane-oauth", `{"access_token":"a"}`); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.SecretGet("plane-oauth"); err != nil || v.Value != `{"access_token":"a"}` {
+		t.Fatalf("plane-oauth: %+v, %v", v, err)
 	}
 }
 

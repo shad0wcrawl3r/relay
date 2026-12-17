@@ -154,6 +154,14 @@ impl process::Core for Bridge {
         self.call("LockedData", vec![json!(key)])
     }
 
+    fn config_get(&self, section: &str) -> Result<Value, String> {
+        self.call("ConfigGet", vec![json!(section)])
+    }
+
+    fn config_set(&self, section: &str, fields: Value) -> Result<(), String> {
+        self.call("ConfigSet", vec![json!(section), fields]).map(drop)
+    }
+
     fn open_url(&self, _plugin_id: &str, url: &str) -> Result<(), String> {
         // The gate allowed only https links.
         #[cfg(target_os = "macos")]

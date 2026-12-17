@@ -23,7 +23,11 @@ import (
 )
 
 const keyringService = "relay"
-const keyringUser = "plane-oauth"
+const keyringUser = KeychainAccount
+
+// KeychainAccount is the keychain entry of the Plane sign-in, shared with
+// the native app's Plane plugin (its secret-rw grant).
+const KeychainAccount = "plane-oauth"
 
 // Token is the bot token for Relay's Plane app installation. It lives in
 // the OS keychain, never in config.toml.

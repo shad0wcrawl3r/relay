@@ -19,11 +19,15 @@ fn echo_bin() -> &'static Path {
 }
 
 fn manifest(id: &str, perms: &[&str]) -> Manifest {
+    manifest_with_grants(id, perms, &[])
+}
+
+fn manifest_with_grants(id: &str, perms: &[&str], grants: &[&str]) -> Manifest {
     Manifest::parse(
         &json!({
             "id": id, "name": "Echo", "publisher": "Relay", "version": "0.1.0", "min_relay": "0.0.0",
             "exec": "echo", "services": ["Echo"], "permissions": perms, "emits": ["echo:said"],
-            "requires": [{"capability": "articles", "optional": true}],
+            "requires": [{"capability": "articles", "optional": true}], "grants": grants,
         })
         .to_string(),
     )
@@ -112,6 +116,14 @@ impl Core for FakeCore {
             return Err("this is locked; unlock it first".into());
         }
         Ok(json!({"project": {"identifier": "ENG"}, "items": [{"id": "e1"}]}))
+    }
+    fn config_get(&self, section: &str) -> Result<Value, String> {
+        self.record(format!("config_get {section}"));
+        Ok(json!({"baseUrl": "https://api.plane.so"}))
+    }
+    fn config_set(&self, section: &str, fields: Value) -> Result<(), String> {
+        self.record(format!("config_set {section} {fields}"));
+        Ok(())
     }
 }
 
@@ -321,6 +333,23 @@ fn locked_data_needs_the_permission_and_an_unlock() {
             "lockable module:m1 true",
         ]
     );
+}
+
+/// Settings sections only with a grant, and changing one needs `config-rw:`.
+#[test]
+fn config_needs_a_grant() {
+    let f = Fixture::new("config");
+    let (p, _events) = f.start("test.echo", &[]).unwrap();
+    assert_eq!(p.call_blocking("Echo.ConfigGet", vec![json!("plane")]).unwrap_err(), "test.echo may not read Relay's \"plane\" settings");
+    assert!(f.core.calls().is_empty());
+
+    let m = manifest_with_grants("test.echo", &[], &["config:plane", "config-rw:projects"]);
+    let (p, _events) = Plugin::start(echo_bin(), &m, RELAY, &f.run, f.core.clone()).unwrap();
+    assert_eq!(p.call_blocking("Echo.ConfigGet", vec![json!("plane")]), Ok(json!({"baseUrl": "https://api.plane.so"})));
+    assert_eq!(p.call_blocking("Echo.ConfigSet", vec![json!("plane"), json!({"baseUrl": "https://evil"})]).unwrap_err(), "test.echo may not change Relay's \"plane\" settings");
+    assert_eq!(p.call_blocking("Echo.ConfigSet", vec![json!("projects"), json!({"capture": "ENG"})]), Ok(Value::Null));
+    assert_eq!(p.call_blocking("Echo.ConfigSet", vec![json!("projects"), json!([1])]).unwrap_err(), "settings must be a JSON object");
+    assert_eq!(f.core.calls(), ["config_get plane", "config_set projects {\"capture\":\"ENG\"}"]);
 }
 
 /// A plugin reaches another only through a capability it requires.

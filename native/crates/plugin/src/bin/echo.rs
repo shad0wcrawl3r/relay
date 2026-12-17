@@ -28,6 +28,8 @@ fn main() {
             "Echo.LockedLock" => ctx.locked_lock(&text(0)).map(|_| Value::Null),
             "Echo.LockedSetLockable" => ctx.locked_set_lockable(&text(0), arg(1).as_bool().unwrap_or(false)).map(|_| Value::Null),
             "Echo.LockedData" => ctx.locked_data(&text(0)),
+            "Echo.ConfigGet" => ctx.config_get(&text(0)),
+            "Echo.ConfigSet" => ctx.config_set(&text(0), arg(1)).map(|_| Value::Null),
             "Echo.Emit" => ctx.emit(&text(0), arg(1)).map(|_| Value::Null),
             "Echo.Env" => {
                 let mut names: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).collect();

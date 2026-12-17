@@ -113,6 +113,15 @@ pub trait Core: Send + Sync + 'static {
         let _ = key;
         Err(NO_LOCKED.to_string())
     }
+    /// A settings section; the gate has checked the plugin's grant.
+    fn config_get(&self, section: &str) -> Result<Value, String> {
+        let _ = section;
+        Err("Relay can't share its settings here".to_string())
+    }
+    fn config_set(&self, section: &str, fields: Value) -> Result<(), String> {
+        let _ = (section, fields);
+        Err("Relay can't share its settings here".to_string())
+    }
 }
 
 const NO_LOCKED: &str = "Relay can't serve locked data here";
@@ -656,6 +665,24 @@ impl Host for HostService {
         gate::lock_key(&key, false).map_err(Status::invalid_argument)?;
         let v = self.core(move |c| c.locked_data(&key)).await?;
         Ok(Response::new(proto::InvokeReply { result_json: v.to_string() }))
+    }
+
+    async fn config_get(&self, req: Request<proto::KeyRequest>) -> Result<Response<proto::InvokeReply>, Status> {
+        let section = req.into_inner().key;
+        gate::config_section(&self.manifest, &section, false).map_err(Status::permission_denied)?;
+        let v = self.core(move |c| c.config_get(&section)).await?;
+        Ok(Response::new(proto::InvokeReply { result_json: v.to_string() }))
+    }
+
+    async fn config_set(&self, req: Request<proto::ConfigPut>) -> Result<Response<proto::Empty>, Status> {
+        let req = req.into_inner();
+        gate::config_section(&self.manifest, &req.section, true).map_err(Status::permission_denied)?;
+        let fields: Value = serde_json::from_str(&req.json).map_err(|e| Status::invalid_argument(format!("settings: {e}")))?;
+        if !fields.is_object() {
+            return Err(Status::invalid_argument("settings must be a JSON object"));
+        }
+        self.core(move |c| c.config_set(&req.section, fields)).await?;
+        Ok(Response::new(proto::Empty {}))
     }
 
     async fn emit(&self, req: Request<proto::EventRequest>) -> Result<Response<proto::Empty>, Status> {

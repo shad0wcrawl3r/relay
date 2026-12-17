@@ -134,6 +134,19 @@ impl Ctx {
         serde_json::from_str(&r.result_json).map_err(|e| format!("Locked.Data: bad reply: {e}"))
     }
 
+    /// A section of Relay's settings (needs a `config:<section>` grant).
+    pub fn config_get(&self, section: &str) -> Result<Value, String> {
+        let req = proto::KeyRequest { key: section.into() };
+        let r = self.run(|mut h| async move { h.config_get(req).await })?;
+        serde_json::from_str(&r.result_json).map_err(|e| format!("settings: bad reply: {e}"))
+    }
+
+    /// Changes the given fields of a section (needs `config-rw:<section>`).
+    pub fn config_set(&self, section: &str, fields: Value) -> Result<(), String> {
+        let req = proto::ConfigPut { section: section.into(), json: fields.to_string() };
+        self.run(|mut h| async move { h.config_set(req).await }).map(drop)
+    }
+
     /// Sends an event. The manifest must declare it in `emits`.
     pub fn emit(&self, event: &str, data: Value) -> Result<(), String> {
         let req = proto::EventRequest { event: event.into(), data_json: data.to_string() };

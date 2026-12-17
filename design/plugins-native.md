@@ -218,7 +218,11 @@ plugin's.
    - **Shared data while the Wails app exists:** built-in plugins may
      declare `grants`, refused for any other plugin: `posts_dir` (the app
      sets `RELAY_POSTS_DIR` to the posts folder) and `secret:<name>` (read
-     one of Relay's own keychain entries, here `devto-api-key`). Both apps
+     one of Relay's own keychain entries, here `devto-api-key`), and, added
+     for the Plane port (2026-12-17), `config:<section>` /
+     `config-rw:<section>` (`Host.ConfigGet` / `ConfigSet`: a section of
+     `config.toml` the Wails app shares, as JSON; `gate::CONFIG_SECTIONS`,
+     never a secret). Both apps
      read and write the same post files, and unknown front-matter keys are
      kept.
    - **Go calls the plugin:** Buffer, AI and Settings in relay-core still

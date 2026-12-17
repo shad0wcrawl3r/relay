@@ -83,6 +83,24 @@ pub fn lock_key(key: &str, all: bool) -> Result<(), String> {
     }
 }
 
+/// Sections of Relay's settings a built-in plugin may be granted
+/// (`config:<section>` to read, `config-rw:<section>` to change too). None
+/// holds a secret; `[privacy]` goes through `Locked.` instead.
+pub const CONFIG_SECTIONS: [&str; 6] = ["plane", "agent", "sync", "projects", "planning", "shiplog"];
+
+/// Whether a plugin may read (or, with `write`, change) a settings section.
+pub fn config_section(m: &Manifest, section: &str, write: bool) -> Result<(), String> {
+    let granted = m.grants.iter().any(|g| match g.strip_prefix("config-rw:") {
+        Some(s) => s == section,
+        None => !write && g.strip_prefix("config:") == Some(section),
+    });
+    if !granted || !CONFIG_SECTIONS.contains(&section) {
+        let verb = if write { "change" } else { "read" };
+        return Err(format!("{} may not {verb} Relay's {section:?} settings", m.id));
+    }
+    Ok(())
+}
+
 /// The key a plugin's value is stored under.
 pub fn namespaced(plugin_id: &str, key: &str) -> Result<String, String> {
     if key.is_empty() || key.starts_with('/') || key.contains('\0') || key.split('/').any(|c| c == "..") {
@@ -149,6 +167,19 @@ mod tests {
         assert_eq!(required("vault.Get"), None);
         assert_eq!(required("Vault.Get"), Some(Permission::Vault));
         assert_eq!(required("Locked.Data"), Some(Permission::LockedData));
+    }
+
+    #[test]
+    fn config_sections() {
+        let mut m = echo();
+        assert_eq!(config_section(&m, "plane", false).unwrap_err(), "test.echo may not read Relay's \"plane\" settings");
+        m.grants = vec!["config:plane".into(), "config-rw:projects".into(), "config-rw:ai".into()];
+        assert_eq!(config_section(&m, "plane", false), Ok(()));
+        assert_eq!(config_section(&m, "plane", true).unwrap_err(), "test.echo may not change Relay's \"plane\" settings");
+        assert_eq!(config_section(&m, "projects", true), Ok(()));
+        assert_eq!(config_section(&m, "projects", false), Ok(()));
+        // Not a section plugins can have, even if a grant names it.
+        assert!(config_section(&m, "ai", false).is_err());
     }
 
     #[test]

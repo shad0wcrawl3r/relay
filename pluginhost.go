@@ -16,6 +16,7 @@ import (
 	"github.com/shad0wcrawl3r/relay/internal/config"
 	"github.com/shad0wcrawl3r/relay/internal/keychain"
 	"github.com/shad0wcrawl3r/relay/internal/logs"
+	"github.com/shad0wcrawl3r/relay/internal/plane"
 	"github.com/shad0wcrawl3r/relay/internal/vault"
 )
 
@@ -170,13 +171,14 @@ type PluginSecret struct {
 // grantedSecrets are Relay's own keychain entries a built-in plugin may
 // read (its manifest's secret:<name> grant, which the app checks and
 // allows only for built-ins). Read only: Settings still sets them.
-var grantedSecrets = []string{"devto-api-key", "buffer-client-secret", "buffer-insights-key", buffer.KeychainAccount, buffer.DevKeychainAccount}
+var grantedSecrets = []string{"devto-api-key", "buffer-client-secret", "buffer-insights-key", buffer.KeychainAccount, buffer.DevKeychainAccount, "plane-client-secret", plane.KeychainAccount}
 
 // writableSecrets are the granted entries a built-in plugin may also write
 // (its secret-rw:<name> grant): the Buffer sign-in, which the Buffer plugin
-// refreshes and replaces, and the secret of the user's own Buffer app. They aren't recorded as plugin secrets: clearing
+// refreshes and replaces, and the secret of the user's own Buffer app; the Plane
+// sign-in, which the Plane plugin mints and replaces. They aren't recorded as plugin secrets: clearing
 // Relay's data already removes them.
-var writableSecrets = []string{buffer.KeychainAccount, buffer.DevKeychainAccount, "buffer-client-secret"}
+var writableSecrets = []string{buffer.KeychainAccount, buffer.DevKeychainAccount, "buffer-client-secret", plane.KeychainAccount}
 
 // SecretGet reads a plugin's secret from the keychain, or a granted one of Relay's.
 func (s *PluginHostService) SecretGet(key string) (PluginSecret, error) {

@@ -75,6 +75,12 @@ service Host {
   // A locked project's or module's Plane data as JSON, only while it's
   // unlocked: {project?, module?, projectId?, items}.
   rpc LockedData(KeyRequest) returns (InvokeReply);     // locked_data
+  // A section of Relay's settings as JSON (`plane`, `projects`, …), for
+  // built-in plugins whose settings the Wails app shares. Secrets are never
+  // in it. Needs a `config:<section>` or `config-rw:<section>` grant.
+  rpc ConfigGet(KeyRequest) returns (InvokeReply);      // config:<section>
+  // Changes fields of a section: only those in the JSON object.
+  rpc ConfigSet(ConfigPut) returns (Empty);             // config-rw:<section>
 }
 
 message Empty {}
@@ -158,4 +164,10 @@ message UnlockRequest {
 message LockablePut {
   string key = 1;
   bool locked = 2;
+}
+
+message ConfigPut {
+  string section = 1;
+  // A JSON object.
+  string json = 2;
 }
