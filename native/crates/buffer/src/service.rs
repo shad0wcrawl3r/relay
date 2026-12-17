@@ -118,16 +118,6 @@ pub fn with_link(text: &str, url: &str) -> String {
     }
 }
 
-/// Whether email is a buffer.com address (not a subdomain or lookalike).
-pub fn buffer_staff(email: &str) -> bool {
-    if std::env::var("RELAY_BUFFER_NOTE").as_deref() == Ok("1") {
-        return true;
-    }
-    let e = email.trim().to_lowercase();
-    e.rfind('@')
-        .is_some_and(|at| at > 0 && &e[at + 1..] == "buffer.com")
-}
-
 fn posts_key(q: &Value) -> String {
     format!(
         "{}|{}|{}",
@@ -411,7 +401,7 @@ impl BufferService {
         } else {
             s(&a, "name")
         };
-        let o = json!({"account": name, "staff": buffer_staff(&s(&a, "email")), "organizations": orgs, "channels": channels});
+        let o = json!({"account": name, "organizations": orgs, "channels": channels});
         self.edit_cache(|c| c["overview"] = o.clone());
         Ok(o)
     }
@@ -1040,10 +1030,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn staff_and_links() {
-        assert!(buffer_staff(" Joel@Buffer.com "));
-        assert!(!buffer_staff("x@notbuffer.com"));
-        assert!(!buffer_staff("x@eu.buffer.com"));
+    fn links() {
         assert_eq!(
             with_link(" hi ", "https://dev.to/a"),
             "hi\n\nhttps://dev.to/a"

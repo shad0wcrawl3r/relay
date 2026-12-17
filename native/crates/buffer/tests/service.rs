@@ -199,12 +199,12 @@ fn the_cache_survives_and_sign_out_drops_it() {
     ]);
     let o = svc.handle("Overview", &[]).unwrap();
     assert_eq!(o["account"], "me@buffer.com");
-    assert_eq!(o["staff"], true);
+    assert!(o.get("staff").is_none());
     let q = json!({"organizationId": "o1", "statuses": ["sent"], "channelIds": []});
     svc.handle("Posts", std::slice::from_ref(&q)).unwrap();
     assert!(relay.stored.lock().unwrap().contains_key("cache"));
     assert_eq!(
-        svc.handle("CachedPosts", &[q.clone()]).unwrap()["posts"][0]["id"],
+        svc.handle("CachedPosts", std::slice::from_ref(&q)).unwrap()["posts"][0]["id"],
         "p"
     );
     assert_eq!(
