@@ -274,6 +274,12 @@ fn insights_from_both_services() {
     svc.handle("Insights", &[json!("p1"), json!(false)])
         .unwrap();
     assert_eq!(f.state.lock().unwrap().api.len(), 1);
+    // Until the key changes in Settings.
+    svc.handle("ForgetInsights", &[]).unwrap();
+    f.state.lock().unwrap().api_replies.push(ok_data(json!({"p0": {"id": "b1", "metrics": [], "metricsUpdatedAt": null}})));
+    svc.handle("Insights", &[json!("p1"), json!(false)])
+        .unwrap();
+    assert_eq!(f.state.lock().unwrap().api.len(), 2);
     // A refusal asks for a personal key.
     f.state.lock().unwrap().api_replies.push((
         200,

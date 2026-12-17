@@ -30,7 +30,7 @@ pub struct Field {
 
 /// Settings' sections, in the order the left list shows them. Sign-ins,
 /// keys, AI and logs are still in the Relay app; they move here with their views.
-pub const SETTINGS_TABS: [&str; 6] = ["Plane", "Agent", "Privacy", "Terminal", "Plugins", "Storage"];
+pub const SETTINGS_TABS: [&str; 7] = ["Plane", "Agent", "Privacy", "Publishing", "Terminal", "Plugins", "Storage"];
 
 pub const FIELDS: &[(&str, &str, &str, &str, Kind)] = &[
     ("syncInterval", "Plane", "Sync every", "Seconds between Plane syncs (minimum 30). Plane rate-limits API calls.", Kind::Number(30)),
@@ -55,6 +55,9 @@ pub struct SettingsView {
     /// Clear all data was clicked once and asks to confirm.
     pub confirm_clear: bool,
     pub clearing: bool,
+    /// Buffer's optional personal key, for post metrics only (masked).
+    pub insights_key: Entity<TextInput>,
+    pub insights_busy: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -159,6 +162,12 @@ impl Relay {
                 Field { key, section, label, hint, kind, input }
             })
             .collect();
+        let insights_key = cx.new(|cx| TextInput::new("Paste a Buffer API key", cx).masked());
+        subs.push(cx.subscribe_in(&insights_key, window, |this, _, ev: &InputEvent, _, cx| match ev {
+            InputEvent::Submit => this.save_insights_key(cx),
+            InputEvent::Changed => cx.notify(),
+            _ => {}
+        }));
         SettingsView {
             tmux_keys: saved.get("terminalTmuxKeys").and_then(Value::as_bool).unwrap_or(false),
             close_on_exit: saved.get("terminalCloseOnExit").and_then(Value::as_bool).unwrap_or(true),
@@ -170,6 +179,8 @@ impl Relay {
             plane_busy: false,
             confirm_clear: false,
             clearing: false,
+            insights_key,
+            insights_busy: false,
             _subs: subs,
         }
     }
@@ -277,6 +288,7 @@ impl Relay {
         let (body, wide) = match tab {
             "Plugins" => (self.plugins_page(cx), true),
             "Storage" => (self.storage_section(cx), false),
+            "Publishing" => (self.publishing_section(cx), false),
             _ => (self.form_section(tab, cx), false),
         };
         div()
@@ -298,7 +310,7 @@ impl Relay {
             .into_any_element()
     }
 
-    fn not_loaded(&self) -> gpui::AnyElement {
+    pub(crate) fn not_loaded(&self) -> gpui::AnyElement {
         let msg = if self.plane.core.is_none() { "Settings need relay-core." } else { "Loading…" };
         div().pt(px(12.)).text_color(rgb(t::TEXT_DIM)).child(msg).into_any_element()
     }

@@ -48,6 +48,8 @@ pub enum Dialog {
     Delete,
     /// Promote on LinkedIn (promote_view.rs).
     Promote,
+    /// How a published post did (insights_view.rs).
+    Insights,
     // post_meta.rs:
     Series,
     AiUse,
@@ -80,6 +82,7 @@ pub struct PostsView {
     pub dialog: Option<Dialog>,
     pub image: Entity<TextInput>,
     pub promote: Option<crate::promote_view::Promote>,
+    pub insights: Option<crate::insights_view::Insights>,
     pub promo_text: Entity<TextEditor>,
     pub promo_due: Entity<TextInput>,
     /// The follow-ups' texts (promote_view::FOLLOW_UP_DAYS).
@@ -299,6 +302,7 @@ impl Relay {
             dialog: None,
             image,
             promote: None,
+            insights: None,
             promo_text,
             promo_due,
             promo_follow,
@@ -802,6 +806,7 @@ impl Relay {
         let Some(v) = self.posts.as_mut() else { return };
         v.dialog = None;
         v.promote = None;
+        v.insights = None;
         if let Some(o) = &v.open {
             o.body.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -1180,6 +1185,11 @@ impl Relay {
                         button("send-post", if busy { "Sending…" } else if published { "Update article" } else { "Update draft" }, false)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_post(false, cx))),
                     )
+                    .when(published, |d| {
+                        d.child(button("post-insights", "Insights", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_insights(window, cx)
+                        })))
+                    })
                     .when(published && !url.is_empty(), |d| {
                         let url = url.clone();
                         d.child(button("promote-post", "Promote on LinkedIn", true).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1269,6 +1279,7 @@ impl Relay {
         }
         let (title, text, actions): (&str, String, gpui::Div) = match d {
             Dialog::Promote => return self.promote_dialog(cx),
+            Dialog::Insights => return self.insights_dialog(cx),
             Dialog::Series | Dialog::AiUse | Dialog::PlaneLinks | Dialog::Details | Dialog::Unpublish | Dialog::DevtoDelete { .. } => return None,
             Dialog::Publish => (
                 "Publish on Dev.to?",

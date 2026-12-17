@@ -277,6 +277,12 @@ impl BufferService {
             "LinkCandidates" => self.link_candidates(&arg_str(args, 0)),
             "LinkPromotion" => self.link_promotion(&arg_str(args, 0), &arg_str(args, 1)),
             "Insights" => self.insights(&arg_str(args, 0), arg(args, 1).as_bool().unwrap_or(false)),
+            // The insights key changed (Settings): metrics fetched with the
+            // old one aren't kept.
+            "ForgetInsights" => {
+                self.insights.lock().unwrap().clear();
+                Ok(Value::Null)
+            }
             _ => Err(format!("BufferService has no method {method}")),
         }
     }
