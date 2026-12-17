@@ -136,11 +136,14 @@ pub fn placeholders(body: &str) -> usize {
     body.matches(PLACEHOLDER_OPEN).count()
 }
 
-/// The placeholder for an image description, as the editor inserts it.
-pub fn placeholder_for(description: &str) -> String {
-    let d: String = description.chars().filter(|c| *c != '>' && *c != '\n').collect();
+/// The placeholder for an image description, as the editor inserts it
+/// (ImageDialog.tsx's placeholderToken): no `<`, `>` or line breaks, so it
+/// stays one placeholder. None for an empty description: there's nothing
+/// to insert.
+pub fn placeholder_for(description: &str) -> Option<String> {
+    let d: String = description.chars().filter(|c| !matches!(c, '<' | '>' | '\n' | '\r')).collect();
     let d = d.trim();
-    format!("{PLACEHOLDER_OPEN} {}>", if d.is_empty() { "image" } else { d })
+    (!d.is_empty()).then(|| format!("{PLACEHOLDER_OPEN} {d}>"))
 }
 
 /// Which step a post has reached: 0 local, 1 draft on Dev.to, 2 published,
@@ -824,7 +827,7 @@ impl Relay {
 
     fn insert_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.posts.as_ref() else { return };
-        let token = placeholder_for(v.image.read(cx).text());
+        let Some(token) = placeholder_for(v.image.read(cx).text()) else { return };
         let Some(body) = v.open.as_ref().map(|o| o.body.clone()) else { return };
         self.close_post_dialog(window, cx);
         body.update(cx, |e, cx| e.insert(&token, window, cx));
@@ -1334,6 +1337,8 @@ impl Relay {
             }
             Dialog::Image => {
                 let token = placeholder_for(v.image.read(cx).text());
+                let ready = token.is_some();
+                let token = token.unwrap_or_else(|| format!("{PLACEHOLDER_OPEN} …>"));
                 return Some(self.dialog_frame(
                     "Insert image placeholder",
                     div()
@@ -1342,6 +1347,7 @@ impl Relay {
                         .gap(px(12.))
                         .child(div().text_color(rgb(t::TEXT_MUTED)).child("Describe the image. You'll swap it for the real one when you finish the draft on Dev.to."))
                         .child(div().px(px(10.)).py(px(7.)).rounded(px(t::R_BUTTON)).border_1().border_color(rgb(t::BORDER)).child(v.image.clone()))
+                        .child(div().text_size(px(13.)).text_color(rgb(t::TEXT_MUTED)).child("Inserts at cursor"))
                         .child(div().font_family(crate::ui::editor::FONT_FAMILY).text_size(px(12.)).text_color(rgb(t::WARN)).child(token))
                         .child(
                             div()
@@ -1349,7 +1355,7 @@ impl Relay {
                                 .justify_end()
                                 .gap(px(8.))
                                 .child(button("image-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_post_dialog(window, cx))))
-                                .child(button("image-insert", "Insert", true).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.insert_image(window, cx)))),
+                                .child(button("image-insert", "Insert", ready).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.insert_image(window, cx)))),
                         ),
                 ));
             }
@@ -1411,9 +1417,10 @@ mod tests {
 
     #[test]
     fn placeholders_count_and_insert() {
-        assert_eq!(placeholder_for(" a diagram "), "<INSERT IMAGE HERE: a diagram>");
-        assert_eq!(placeholder_for("x > y\nz"), "<INSERT IMAGE HERE: x  yz>");
-        assert_eq!(placeholder_for(""), "<INSERT IMAGE HERE: image>");
+        assert_eq!(placeholder_for(" a diagram ").unwrap(), "<INSERT IMAGE HERE: a diagram>");
+        assert_eq!(placeholder_for("x > y\nz <b>").unwrap(), "<INSERT IMAGE HERE: x  yz b>");
+        assert_eq!(placeholder_for(" <> \n"), None, "nothing to insert");
+        assert_eq!(placeholders(&placeholder_for("a <nested> one").unwrap()), 1);
         assert_eq!(placeholders("a <INSERT IMAGE HERE: x> b <INSERT IMAGE HERE: y>"), 2);
     }
 
