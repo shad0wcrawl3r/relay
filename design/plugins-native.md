@@ -306,7 +306,7 @@ plugin's.
      PrefsService asks the plugin's board which projects are private. The
      plugin's `plane:snapshot` reaches the board from `relay.plane` only.
      Planning in Buffer moved with it, over the Buffer plugin's
-     `buffer-planning` (optional; `buffer:signin` reloads it). Its own
+     `buffer-planning` (optional; `buffer:changed`, sent once Buffer is signed in or out, reloads it). Its own
      capability, `plane-items`, has one method, `Items`: IDs, keys and
      titles of items a post may link to, never private, lockable or
      Buffer-board ones. `Locked.Data` now only has what relay-core synced

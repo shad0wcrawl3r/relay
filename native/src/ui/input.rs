@@ -751,6 +751,12 @@ impl TextInput {
         &self.content
     }
 
+    /// Changes the hint shown while the field is empty.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     /// Replaces the text, cursor at the end. Doesn't emit Changed.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.content = text.into();

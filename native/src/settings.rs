@@ -1,6 +1,6 @@
 //! Settings through relay-core: SettingsService.Get / Save, as Settings.tsx.
 //! The fields here are the ones that are plain values (sync, agent, lock,
-//! terminal); sign-ins, keys, AI and logs stay in the Relay app until their
+//! terminal); logs and AI prompts stay in the Relay app until their
 //! own pieces move (they need dialogs, the browser and the keychain flows).
 //! Save sends the whole form back, secrets blank, which Go reads as "keep".
 
@@ -28,9 +28,9 @@ pub struct Field {
     pub input: Entity<TextInput>,
 }
 
-/// Settings' sections, in the order the left list shows them. Sign-ins,
-/// keys, AI and logs are still in the Relay app; they move here with their views.
-pub const SETTINGS_TABS: [&str; 7] = ["Plane", "Agent", "Privacy", "Publishing", "Terminal", "Plugins", "Storage"];
+/// Settings' sections, in the order the left list shows them. Logs and AI
+/// prompts are still in the Relay app; they move here with their views.
+pub const SETTINGS_TABS: [&str; 8] = ["Plane", "Agent", "Privacy", "Publishing", "AI", "Terminal", "Plugins", "Storage"];
 
 pub const FIELDS: &[(&str, &str, &str, &str, Kind)] = &[
     ("syncInterval", "Plane", "Sync every", "Seconds between Plane syncs (minimum 30). Plane rate-limits API calls.", Kind::Number(30)),
@@ -60,6 +60,8 @@ pub struct SettingsView {
     pub insights_busy: bool,
     /// The Buffer app card (Publishing).
     pub buffer_app: Option<crate::buffer_app::BufferAppForm>,
+    /// The model provider form (AI).
+    pub ai: Option<crate::ai_form::AiForm>,
     _subs: Vec<Subscription>,
 }
 
@@ -138,6 +140,10 @@ impl Relay {
                             let mut view = this.settings_view(v, tmux_conf, window, cx);
                             view.buffer_app = Some(this.new_buffer_app_form(crate::buffer_app::AppAt::Settings, window, cx));
                             this.settings = Some(view);
+                            let ai = this.new_ai_form(crate::ai_form::AiAt::Settings, window, cx);
+                            if let Some(s) = this.settings.as_mut() {
+                                s.ai = Some(ai);
+                            }
                         }
                         Err(e) => this.toast(format!("Couldn't load settings: {e:#}"), true, true, cx),
                     }
@@ -188,6 +194,7 @@ impl Relay {
             insights_key,
             insights_busy: false,
             buffer_app: None,
+            ai: None,
             _subs: subs,
         }
     }
@@ -236,8 +243,10 @@ impl Relay {
                         Ok(v) => {
                             this.apply_terminal_settings(&v);
                             let card = this.settings.as_mut().and_then(|s| s.buffer_app.take());
+                            let ai = this.settings.as_mut().and_then(|s| s.ai.take());
                             let mut view = this.settings_view(v, tmux_conf, window, cx);
                             view.buffer_app = card;
+                            view.ai = ai;
                             this.settings = Some(view);
                             this.toast("Settings saved", false, false, cx);
                         }
@@ -299,6 +308,7 @@ impl Relay {
             "Plugins" => (self.plugins_page(cx), true),
             "Storage" => (self.storage_section(cx), false),
             "Publishing" => (self.publishing_section(cx), false),
+            "AI" => (self.ai_section(cx), false),
             _ => (self.form_section(tab, cx), false),
         };
         div()
@@ -318,6 +328,12 @@ impl Relay {
                 ),
             )
             .into_any_element()
+    }
+
+    /// Settings → AI: the model provider (prompts are still in the Relay app).
+    fn ai_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(f) = self.settings.as_ref().and_then(|s| s.ai.as_ref()) else { return self.not_loaded() };
+        div().pt(px(12.)).child(self.ai_form_view(f, crate::ai_form::AiAt::Settings, cx)).into_any_element()
     }
 
     pub(crate) fn not_loaded(&self) -> gpui::AnyElement {
@@ -533,7 +549,7 @@ impl Relay {
     }
 }
 
-fn checkbox(id: &'static str, label: &'static str, on: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn checkbox(id: &'static str, label: &'static str, on: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()

@@ -9,6 +9,7 @@
 use gpui::{ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px, rgb, rgba};
 use serde_json::{Value, json};
 
+use crate::ai_form::AiAt;
 use crate::buffer_app::AppAt;
 use crate::posts_view::{button, str_of};
 use crate::theme as t;
@@ -19,6 +20,7 @@ use crate::{Relay, Route};
 pub enum Step {
     Welcome,
     Buffer,
+    Ai,
     Devto,
     Plane,
     Terminal,
@@ -26,9 +28,10 @@ pub enum Step {
 }
 
 /// The steps, in order.
-pub const STEPS: [(Step, &str); 6] = [
+pub const STEPS: [(Step, &str); 7] = [
     (Step::Welcome, "Welcome"),
     (Step::Buffer, "Buffer"),
+    (Step::Ai, "AI"),
     (Step::Devto, "Dev.to"),
     (Step::Plane, "Plane"),
     (Step::Terminal, "Terminal"),
@@ -41,6 +44,8 @@ const DEVTO_KEYS: &str = "https://dev.to/settings/extensions";
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Known {
     pub buffer: Option<bool>,
+    /// A provider and model are saved (AIService.Status ready).
+    pub ai: Option<bool>,
     pub devto: Option<bool>,
     pub plane: Option<bool>,
     /// The saved shell; "" when none is picked.
@@ -51,6 +56,7 @@ impl Known {
     pub fn done(&self, s: Step) -> bool {
         match s {
             Step::Buffer => self.buffer == Some(true),
+            Step::Ai => self.ai == Some(true),
             Step::Devto => self.devto == Some(true),
             Step::Plane => self.plane == Some(true),
             Step::Terminal => self.shell.as_deref().is_some_and(|s| !s.is_empty()),
@@ -59,14 +65,14 @@ impl Known {
     }
 
     fn all_known(&self) -> bool {
-        self.buffer.is_some() && self.devto.is_some() && self.plane.is_some() && self.shell.is_some()
+        self.buffer.is_some() && self.ai.is_some() && self.devto.is_some() && self.plane.is_some() && self.shell.is_some()
     }
 }
 
 /// Where the guide opens: Welcome when nothing is set up, else the first
 /// step that isn't, else Done.
 pub fn resume_at(k: &Known) -> usize {
-    let services = [Step::Buffer, Step::Devto, Step::Plane];
+    let services = [Step::Buffer, Step::Ai, Step::Devto, Step::Plane];
     if !services.iter().any(|s| k.done(*s)) {
         return 0;
     }
@@ -89,6 +95,8 @@ pub struct Guide {
     pub buffer_link: String,
     pub buffer_app: Option<crate::buffer_app::BufferAppForm>,
     pub plane: crate::guide_plane::PlaneSetup,
+    /// The AI step's provider form.
+    pub ai: Option<crate::ai_form::AiForm>,
     _subs: Vec<Subscription>,
 }
 
@@ -155,11 +163,14 @@ impl Relay {
             buffer_link: String::new(),
             buffer_app: None,
             plane,
+            ai: None,
             _subs: subs,
         });
         let form = self.new_buffer_app_form(AppAt::Guide, window, cx);
+        let ai = self.new_ai_form(AiAt::Guide, window, cx);
         if let Some(g) = self.guide.as_mut() {
             g.buffer_app = Some(form);
+            g.ai = Some(ai);
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -218,6 +229,16 @@ impl Relay {
         if let Some(g) = self.guide.as_mut() {
             g.error = None;
             g.step = Some(to.min(STEPS.len() - 1));
+        }
+        cx.notify();
+    }
+
+    /// The AI step's state, from the provider form's Status.
+    pub(crate) fn guide_ai_known(&mut self, ready: bool, cx: &mut Context<Self>) {
+        let Some(g) = self.guide.as_mut() else { return };
+        g.known.ai = Some(ready);
+        if g.step.is_none() && g.known.all_known() {
+            g.step = Some(resume_at(&g.known));
         }
         cx.notify();
     }
@@ -379,12 +400,13 @@ impl Relay {
                     .gap(px(6.))
                     .text_color(rgb(t::TEXT_MUTED))
                     .child("• Buffer: write and schedule posts for any of your channels, or promote your articles on LinkedIn.")
+                    .child("• AI: draft those posts from the article (optional, local models work).")
                     .child("• Dev.to: send drafts and publish from Relay.")
                     .child("• Plane: your boards and work items (optional).")
                     .child("• Terminal: the shell Relay's terminal runs."),
             )
             .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(
-                "Close it any time with Escape; it picks up where you left off. The model provider is set up in the Relay app for now.",
+                "Close it any time with Escape; it picks up where you left off.",
             )),
             Step::Buffer => {
                 let mut s = section("Connect Buffer", "Relay sends LinkedIn posts through your Buffer account. Nothing is posted until you review it.");
@@ -452,6 +474,13 @@ impl Relay {
                     }
                 }
                 s
+            }
+            Step::Ai => {
+                let s = section("Pick a model provider", "Relay can summarise a post into a LinkedIn draft. It only sends an article when you ask it to.");
+                match g.ai.as_ref() {
+                    Some(f) => s.child(self.ai_form_view(f, AiAt::Guide, cx)),
+                    None => s,
+                }
             }
             Step::Plane => self.plane_step_body(&g.plane, cx),
             Step::Devto => {
@@ -677,7 +706,7 @@ mod tests {
     use super::*;
 
     fn known(devto: bool, shell: &str) -> Known {
-        Known { buffer: Some(false), devto: Some(devto), plane: Some(false), shell: Some(shell.into()) }
+        Known { buffer: Some(false), ai: Some(false), devto: Some(devto), plane: Some(false), shell: Some(shell.into()) }
     }
 
     #[test]
@@ -687,13 +716,13 @@ mod tests {
         // Dev.to done, Buffer not: Buffer, the first step that isn't set up.
         assert_eq!(STEPS[resume_at(&known(true, ""))].0, Step::Buffer);
         // Buffer, Dev.to and Plane done, no shell yet: Terminal.
-        let k = Known { buffer: Some(true), plane: Some(true), ..known(true, "") };
+        let k = Known { buffer: Some(true), ai: Some(true), plane: Some(true), ..known(true, "") };
         assert_eq!(STEPS[resume_at(&k)].0, Step::Terminal);
         // Plane is skipped past while it isn't set up.
-        let k = Known { buffer: Some(true), ..known(true, "/bin/zsh") };
+        let k = Known { buffer: Some(true), ai: Some(true), ..known(true, "/bin/zsh") };
         assert_eq!(STEPS[resume_at(&k)].0, Step::Plane);
         // Everything: Done.
-        let k = Known { buffer: Some(true), plane: Some(true), ..known(true, "/bin/zsh") };
+        let k = Known { buffer: Some(true), ai: Some(true), plane: Some(true), ..known(true, "/bin/zsh") };
         assert_eq!(STEPS[resume_at(&k)].0, Step::Done);
     }
 
@@ -705,7 +734,21 @@ mod tests {
         assert!(!Known { buffer: None, ..known(false, "") }.all_known());
         assert!(known(false, "").all_known());
         // Buffer set up, Dev.to not: Dev.to is next.
-        let k = Known { buffer: Some(true), ..known(false, "/bin/zsh") };
+        let k = Known { buffer: Some(true), ai: Some(true), ..known(false, "/bin/zsh") };
         assert_eq!(STEPS[resume_at(&k)].0, Step::Devto);
+    }
+
+    #[test]
+    fn the_ai_step() {
+        // Buffer done, no model saved: AI is next.
+        let k = Known { buffer: Some(true), ..known(false, "/bin/zsh") };
+        assert_eq!(STEPS[resume_at(&k)].0, Step::Ai);
+        // A model alone counts as something set up, so Welcome is skipped.
+        let k = Known { ai: Some(true), ..known(false, "") };
+        assert_eq!(STEPS[resume_at(&k)].0, Step::Buffer);
+        assert!(k.done(Step::Ai));
+        // The guide waits for AIService.Status before it picks a step.
+        assert!(!Known { ai: None, ..known(false, "") }.all_known());
+        assert_eq!(STEPS.iter().map(|s| s.1).collect::<Vec<_>>(), ["Welcome", "Buffer", "AI", "Dev.to", "Plane", "Terminal", "Done"]);
     }
 }
