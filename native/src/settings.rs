@@ -30,7 +30,7 @@ pub struct Field {
 
 /// Settings' sections, in the order the left list shows them. Logs and AI
 /// prompts are still in the Relay app; they move here with their views.
-pub const SETTINGS_TABS: [&str; 8] = ["Plane", "Agent", "Privacy", "Publishing", "AI", "Terminal", "Plugins", "Storage"];
+pub const SETTINGS_TABS: [&str; 9] = ["Plane", "Agent", "Privacy", "Publishing", "AI", "Terminal", "Plugins", "Storage", "About"];
 
 pub const FIELDS: &[(&str, &str, &str, &str, Kind)] = &[
     ("syncInterval", "Plane", "Sync every", "Seconds between Plane syncs (minimum 30). Plane rate-limits API calls.", Kind::Number(30)),
@@ -149,6 +149,9 @@ impl Relay {
                                 s.ai = Some(ai);
                             }
                             this.load_unlock_method(cx);
+                            if matches!(this.settings_tab, "About" | "Privacy") {
+                                this.load_about(cx);
+                            }
                         }
                         Err(e) => this.toast(format!("Couldn't load settings: {e:#}"), true, true, cx),
                     }
@@ -309,6 +312,9 @@ impl Relay {
                     .child(name)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.settings_tab = name;
+                        if name == "About" || name == "Privacy" {
+                            this.load_about(cx);
+                        }
                         cx.notify();
                     }))
             }),
@@ -318,6 +324,7 @@ impl Relay {
             "Storage" => (self.storage_section(cx), false),
             "Publishing" => (self.publishing_section(cx), false),
             "AI" => (self.ai_section(cx), false),
+            "About" => (self.about_section(cx), false),
             _ => (self.form_section(tab, cx), false),
         };
         div()

@@ -236,6 +236,14 @@ impl Relay {
             ))
             .child(Self::row("Unlock with", unlock_hint(method), div().text_color(rgb(t::TEXT)).child(unlock_text(method))))
             .child(Self::row("Locked", "Projects and their modules (sub-projects). A locked project's modules appear once it's unlocked.", list))
+            .when_some(self.about.as_ref().and_then(|a| a.auto_check), |d, on| {
+                d.child(Self::row(
+                    "Updates",
+                    "Asks GitHub's public releases list for a newer Relay when it starts. Nothing about you or your data is sent, and nothing is downloaded until you choose to.",
+                    crate::settings::checkbox("privacy-auto-check", "Check for updates when Relay starts", on, true)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_auto_check(!on, cx))),
+                ))
+            })
     }
 }
 

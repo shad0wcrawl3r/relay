@@ -322,8 +322,12 @@ plugin's.
      flows (kept word for word with `DataFlows.tsx` by a test), how
      unlocking confirms it's you (`PlaneService.UnlockMethod`), and the
      projects and modules to lock, from the snapshot, through
-     `PlaneService.SetLockable` (taking one off asks the OS). The update
-     check switch waits for What's new: the native relay-core doesn't
-     serve UpdateService.
+     `PlaneService.SetLockable` (taking one off asks the OS), and the update
+     check switch. Settings → About and What's new
+     (`native/src/about_view.rs`) use relay-core's UpdateService: build
+     info, Report a bug (build info only), Check for updates (a newer
+     release opens its page; the native app has no package to install
+     yet) and the changelog; What's new shows once after an update, and
+     `update:available` from the check at launch is a notice.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

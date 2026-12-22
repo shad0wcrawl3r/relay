@@ -4638,6 +4638,7 @@ dependencies = [
  "term-proto",
  "ttf-parser",
  "unicode-segmentation",
+ "url",
 ]
 
 [[package]]

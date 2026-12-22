@@ -5,6 +5,7 @@
 //! description HTML drawn natively. Views not ported yet say which step
 //! brings them. Without relay-core the Plane views show a fixture.
 
+mod about_view;
 mod ai_form;
 mod buffer_app;
 mod buffer_view;
@@ -137,6 +138,10 @@ pub struct Relay {
     settings_loading: bool,
     /// The Settings section shown (settings::SETTINGS_TABS).
     settings_tab: &'static str,
+    /// Settings → About, once opened.
+    about: Option<about_view::About>,
+    /// What's new, shown once after an update.
+    whats_new: Option<about_view::WhatsNew>,
     /// Plugins turned off, their links and the flow editor's layout; None
     /// until the saved state has loaded, so a launch can't overwrite it.
     plugin_state: Option<plugins::State>,
@@ -247,6 +252,8 @@ impl Relay {
             settings: None,
             settings_loading: false,
             settings_tab: settings::SETTINGS_TABS[0],
+            about: None,
+            whats_new: None,
             plugin_state: None,
             flow: Default::default(),
             plugin_host: Default::default(),
@@ -316,6 +323,7 @@ impl Relay {
             relay.open_palette(window, cx);
         }
         relay.guide_at_launch(window, cx);
+        relay.whats_new_at_launch(cx);
         relay
     }
 
@@ -341,6 +349,10 @@ impl Relay {
                 if ev.name == "app:quit" {
                     this.update(cx, |_, cx| cx.quit()).ok();
                     break;
+                }
+                if ev.name == "update:available" {
+                    this.update(cx, |this, cx| this.update_available(&ev.data, cx)).ok();
+                    continue;
                 }
                 if ev.name == "plugin:call" {
                     this.update(cx, |this, cx| this.answer_core(ev.data, cx)).ok();
@@ -1121,6 +1133,7 @@ impl Render for Relay {
             .child(div().flex_1().h_full().overflow_hidden().child(self.main_view(cx)))
             .when(self.inbox_open, |d| d.child(self.inbox_view(cx)))
             .children(self.guide_view(cx))
+            .children(self.whats_new_view(cx))
             .children(self.palette_view(cx))
             .children(self.shortcuts_view(cx))
             .child(self.toasts_view(cx))
