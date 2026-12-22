@@ -215,3 +215,45 @@ func TestLockedNeverLogged(t *testing.T) {
 		}
 	}
 }
+
+// In the native app the Plane plugin has the board; relay-core synced
+// nothing. LockedData reads the plugin's board and still applies the locks.
+func TestLockedDataFromThePlanePlugin(t *testing.T) {
+	s, _, _ := lockedHost(t)
+	s.plane.client.SetLast(plane.Snapshot{})
+	planeByPlugin.Store(true)
+	t.Cleanup(func() { planeByPlugin.Store(false) })
+	// The plugin's board, as it sends it once ENG and the module are unlocked.
+	board := `{"projects":[{"id":"p1","name":"Engineering","identifier":"ENG","items":[{"id":"e1","name":"Salary bands"}]},
+		{"id":"p2","name":"Web","identifier":"WEB","modules":[{"id":"m-secret","name":"Launch"}],
+		 "items":[{"id":"w1","name":"Open item"},{"id":"w2","name":"Secret launch","moduleIds":["m-secret"]}]}]}`
+	app := &fakeApp{host: s, asked: make(chan string, 10), replies: map[string]string{"PlaneService.Snapshot": board}}
+	s.emit = app.emit
+
+	if _, err := s.LockedData("project:ENG"); !errors.Is(err, plane.ErrLocked) {
+		t.Fatalf("while locked: %v", err)
+	}
+	if len(app.asked) != 0 {
+		t.Fatal("asked the plugin for a locked project's data")
+	}
+	if err := s.LockedUnlock("project:ENG", ""); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.LockedData("project:ENG")
+	if err != nil || d.Project == nil || len(d.Items) != 1 || d.Items[0].Name != "Salary bands" {
+		t.Fatalf("LockedData(project:ENG) = %+v, %v", d, err)
+	}
+	if got := <-app.asked; got != "PlaneService.Snapshot []" {
+		t.Fatalf("asked %s", got)
+	}
+	if _, err := s.LockedData("module:m-secret"); !errors.Is(err, plane.ErrLocked) {
+		t.Fatalf("locked module: %v", err)
+	}
+	if err := s.LockedUnlock("module:m-secret", ""); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.LockedData("module:m-secret")
+	if err != nil || m.Module == nil || m.ProjectID != "p2" || len(m.Items) != 1 || m.Items[0].Name != "Secret launch" {
+		t.Fatalf("LockedData(module:m-secret) = %+v, %v", m, err)
+	}
+}

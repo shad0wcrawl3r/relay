@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -124,6 +126,21 @@ type PluginLockedData struct {
 	Items     []plane.Item `json:"items"`
 }
 
+// lockedSource is the Plane data to answer from: relay-core's own sync, or,
+// when the Plane plugin serves Plane (the native app), the plugin's board.
+// The plugin has already left out what's locked; Redact applies the locks
+// again here either way.
+func (s *PluginHostService) lockedSource(p *PlaneService) (plane.Snapshot, error) {
+	if !planeByPlugin.Load() {
+		return p.client.Last(), nil
+	}
+	var snap plane.Snapshot
+	if err := s.call(context.Background(), &snap, "PlaneService.Snapshot"); err != nil {
+		return plane.Snapshot{}, fmt.Errorf("couldn't read the Plane plugin's board: %w", err)
+	}
+	return snap, nil
+}
+
 // LockedData returns a locked project's or module's Plane data, only while
 // it (and, for a module, its project) is unlocked.
 func (s *PluginHostService) LockedData(key string) (PluginLockedData, error) {
@@ -139,7 +156,11 @@ func (s *PluginHostService) LockedData(key string) (PluginLockedData, error) {
 	}
 	// Redact applies every lock, so an unlocked project still leaves out
 	// items of its modules that are locked.
-	snap := p.locks.Redact(p.client.Last())
+	last, err := s.lockedSource(p)
+	if err != nil {
+		return PluginLockedData{}, err
+	}
+	snap := p.locks.Redact(last)
 	for _, pr := range snap.Projects {
 		if key == plane.ProjectKey(pr.Identifier) {
 			if pr.Locked {

@@ -315,9 +315,10 @@ plugin's.
      `buffer-planning` (optional; `buffer:changed`, sent once Buffer is signed in or out, reloads it). Its own
      capability, `plane-items`, has one method, `Items`: IDs, keys and
      titles of items a post may link to, never private, lockable or
-     Buffer-board ones. `Locked.Data` now only has what relay-core synced
-     itself, which in the native app is nothing; third-party plugins that
-     need locked items are a follow-up (ask the Plane plugin).
+     Buffer-board ones. `Locked.Data` reads the Plane plugin's board when the
+     plugin serves Plane (relay-core syncs nothing then) and applies
+     relay-core's locks to it again, so a locked project or module is
+     refused before the plugin is asked.
      Settings → Privacy (`native/src/settings_privacy.rs`) has the data
      flows (kept word for word with `DataFlows.tsx` by a test), how
      unlocking confirms it's you (`PlaneService.UnlockMethod`), and the
