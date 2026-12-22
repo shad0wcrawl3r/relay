@@ -257,7 +257,13 @@ plugin's.
      items' privacy keys, and the draft saved through `articles`
      `CreateDraft`, so it's an ordinary post the Dev.to plugin lists.
      `ChooseRepo` is the app's folder dialog; the plugin only remembers
-     the folder (`config-rw:shiplog`).
+     the folder (`config-rw:shiplog`). The native Ship dialog
+     (`native/src/ship_view.rs`, from the Posts list and Attention's Ship
+     it) has the ranges and Since date, the projects (the Buffer board
+     shown as not implemented), the repository, what goes in (each item
+     and commit ticked or not), notes, Draft article (opens the new post)
+     and Buffer post (into the composer, sized for the strictest picked
+     network; nothing is sent until the user sends it).
    - **Buffer is second:** `relay-buffer` (`native/crates/buffer`), switched
      to `exec` on 2026-12-13. BufferService keeps Go's method names and
      JSON. Articles come through the `articles` capability, so a promotion's

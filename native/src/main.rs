@@ -28,6 +28,7 @@ mod prefs;
 mod settings;
 mod settings_publishing;
 mod settings_privacy;
+mod ship_view;
 mod shortcuts;
 mod sidebar;
 mod sessions;
@@ -821,7 +822,13 @@ impl Relay {
                     .items_center()
                     .child(div().size(px(6.)).rounded_full().bg(rgb(0xc4b5fd)))
                     .child(div().text_color(rgb(t::TEXT_STRONG)).text_size(px(12.)).child("Ready to write about"))
-                    .child(div().text_color(rgb(t::TEXT_DIM)).text_size(px(12.)).child(ready.len().to_string())),
+                    .child(div().text_color(rgb(t::TEXT_DIM)).text_size(px(12.)).child(ready.len().to_string()))
+                    .child(div().flex_1())
+                    .child({
+                        let ids: Vec<String> = ready.iter().map(|r| r.id.clone()).collect();
+                        crate::posts_view::button("ship-ready", "Ship it", false)
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_ship(ids.clone(), window, cx)))
+                    }),
             )
             .child(
                 div()
@@ -869,7 +876,7 @@ impl Relay {
             }))
             .when(ready.len() > plane::READY_SHOWN, |d| {
                 d.child(div().px(px(18.)).py(px(4.)).text_color(rgb(t::TEXT_DIM)).text_size(px(11.)).child(format!(
-                    "and {} more",
+                    "and {} more in Ship",
                     ready.len() - plane::READY_SHOWN
                 )))
             })

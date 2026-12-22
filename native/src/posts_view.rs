@@ -59,6 +59,8 @@ pub enum Dialog {
     Details,
     Unpublish,
     DevtoDelete { published: bool },
+    /// Ship: a post about what you finished (ship_view.rs).
+    Ship,
 }
 
 pub struct OpenPost {
@@ -86,6 +88,9 @@ pub struct PostsView {
     pub promote: Option<crate::promote_view::Promote>,
     pub insights: Option<crate::insights_view::Insights>,
     pub promotions: Option<crate::promotions_view::Promotions>,
+    pub ship: Option<crate::ship_view::Ship>,
+    pub ship_since: Entity<TextInput>,
+    pub ship_notes: Entity<TextEditor>,
     pub promo_text: Entity<TextEditor>,
     pub promo_due: Entity<TextInput>,
     /// The follow-ups' texts (promote_view::FOLLOW_UP_DAYS).
@@ -292,6 +297,18 @@ impl Relay {
             InputEvent::Changed => cx.notify(),
             _ => {}
         }));
+        let ship_since = cx.new(|cx| TextInput::new("YYYY-MM-DD", cx));
+        let ship_notes = cx.new(|cx| TextEditor::new("What it was like, what you learned, what's next. The draft only says what's here or above.", cx));
+        subs.push(cx.subscribe_in(&ship_since, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Submit => this.ship_typed_since(cx),
+            InputEvent::Cancel => this.close_post_dialog(window, cx),
+            InputEvent::Changed => cx.notify(),
+            _ => {}
+        }));
+        subs.push(cx.subscribe_in(&ship_notes, window, |this, _, ev: &EditorEvent, window, cx| match ev {
+            EditorEvent::Changed => cx.notify(),
+            EditorEvent::Cancel => this.close_post_dialog(window, cx),
+        }));
         for e in &promo_follow {
             subs.push(cx.subscribe_in(e, window, |this, _, ev: &EditorEvent, window, cx| match ev {
                 EditorEvent::Changed => cx.notify(),
@@ -310,6 +327,9 @@ impl Relay {
             promote: None,
             insights: None,
             promotions: None,
+            ship: None,
+            ship_since,
+            ship_notes,
             promo_text,
             promo_due,
             promo_follow,
@@ -815,6 +835,7 @@ impl Relay {
         v.promote = None;
         v.insights = None;
         v.promotions = None;
+        v.ship = None;
         if let Some(o) = &v.open {
             o.body.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -919,7 +940,13 @@ impl Relay {
                     .items_center()
                     .justify_between()
                     .child(div().text_size(px(15.)).text_color(rgb(t::TEXT_STRONG)).child("Posts"))
-                    .child(button("new-post", "New post", true).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_post(window, cx)))),
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(button("ship", "Ship", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_ship(vec![], window, cx))))
+                            .child(button("new-post", "New post", true).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_post(window, cx)))),
+                    ),
             )
             .child(
                 div()
@@ -1301,6 +1328,7 @@ impl Relay {
             Dialog::Promote => return self.promote_dialog(cx),
             Dialog::Insights => return self.insights_dialog(cx),
             Dialog::Promotions => return self.promotions_dialog(cx),
+            Dialog::Ship => return self.ship_dialog(cx),
             Dialog::Series | Dialog::AiUse | Dialog::PlaneLinks | Dialog::Details | Dialog::Unpublish | Dialog::DevtoDelete { .. } => return None,
             Dialog::Publish => (
                 "Publish on Dev.to?",
