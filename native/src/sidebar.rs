@@ -193,7 +193,8 @@ impl Relay {
             .when(rail, |d| d.items_center().px(px(6.)))
             .when(!rail, |d| d.px(px(10.)))
             // On the terminal, the nav joins its window: one surface, no divider.
-            .when(*route == Route::Terminal, |d| d.bg(rgb(t::win::BG)))
+            // On the terminal page, the terminal windows' edge colour.
+            .when(*route == Route::Terminal, |d| d.bg(rgb(t::win::BG)).border_r_1().border_color(rgb(t::win::EDGE)))
             .when(*route != Route::Terminal, |d| d.bg(rgb(t::SIDEBAR)).border_r_1().border_color(rgb(t::HAIRLINE)))
             .overflow_y_scroll()
             .child(header)

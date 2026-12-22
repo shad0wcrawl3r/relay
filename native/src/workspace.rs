@@ -10,10 +10,15 @@
 //! The arrangement is handed to the host (in memory only) whenever it
 //! changes, so a UI that crashed comes back to the same tabs and panes.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use std::sync::Arc;
 
-use gpui::{AnyElement, ClickEvent, Context, Entity, Focusable, SharedString, Window, div, prelude::*, px, relative, rgb};
+use gpui::{
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Entity, Focusable, SharedString, SpringAnimation, SpringConfig, Window, div, ease_out_quint,
+    prelude::*, px, relative, rgb,
+};
 use serde::{Deserialize, Serialize};
 use term_proto::{Info, Status};
 
@@ -87,6 +92,30 @@ pub struct Workspace {
     restore: Option<serde_json::Value>,
     /// The layout last handed to the host.
     sent: String,
+    /// Panes closing: they shrink away before they're removed.
+    pub leaving: HashSet<String>,
+    /// The panes drawn last frame, so a new one grows in beside them.
+    seen: RefCell<HashSet<String>>,
+}
+
+/// Split shares are drawn ×1000 as flex-grow, so a pane growing from zero
+/// never leaves the row's grow total under 1 (where flex stops filling).
+const GROW: f32 = 1000.0;
+/// Fluid but quick: settles in about a quarter of a second, a touch under
+/// critically damped.
+const PANE_SPRING: SpringConfig = SpringConfig::new(700.0, 48.0, 1.0);
+/// How long a closing pane shrinks before it's removed.
+const LEAVE: Duration = Duration::from_millis(240);
+
+/// Where a cell's spring starts when it's first drawn: a new pane beside
+/// ones already shown grows from nothing, and the pane it split from starts
+/// with all the room. Otherwise (a tab shown again) it starts settled.
+pub fn grow_from(fresh: bool, sibling_seen: bool, sibling_fresh: bool) -> Option<f32> {
+    match (fresh, sibling_seen, sibling_fresh) {
+        (true, true, _) => Some(0.0),
+        (false, _, true) => Some(GROW),
+        _ => None,
+    }
 }
 
 pub fn home() -> String {
@@ -437,6 +466,30 @@ impl Relay {
         self.drop_pane(id, cx);
     }
 
+    /// Closes a pane the user closed: it shrinks away, then goes. A pane
+    /// alone in its tab has nothing to give its room to, so it goes now.
+    pub(crate) fn close_shell_animated(&mut self, id: &str, cx: &mut Context<Self>) {
+        let alone = self.term.current().and_then(|g| g.tabs.get(g.active)).is_none_or(|t| !t.root.contains(id) || t.root.panes().len() < 2);
+        if alone || self.term.leaving.contains(id) {
+            if !self.term.leaving.contains(id) {
+                self.close_shell(id, cx);
+            }
+            return;
+        }
+        self.term.leaving.insert(id.to_string());
+        cx.notify();
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LEAVE).await;
+            this.update(cx, |this, cx| {
+                this.term.leaving.remove(&id);
+                this.close_shell(&id, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Closes a session: every shell in it.
     pub(crate) fn close_group(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(g) = self.term.group(id) {
@@ -555,7 +608,7 @@ impl Relay {
             return;
         }
         if let Some(id) = self.term.focused() {
-            self.close_shell(&id, cx);
+            self.close_shell_animated(&id, cx);
         }
     }
 
@@ -599,15 +652,25 @@ impl Relay {
                 .child(format!("Terminal failed to start: {}", self.term.error.clone().unwrap_or_default()))
                 .into_any_element();
         }
+        let shown = self.term.current().map(|g| (g.id, g.active));
         let body = match self.term.current().and_then(|g| g.tabs.get(g.active)) {
-            Some(tab) => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .pr(px(win::GAP))
-                .pb(px(win::GAP))
-                .child(self.node_view(&tab.root, &tab.focused, cx))
-                .into_any_element(),
+            Some(tab) => {
+                let panes = div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .pr(px(win::GAP))
+                    .pb(px(win::GAP))
+                    .child(self.node_view(&tab.root, &tab.focused, cx));
+                *self.term.seen.borrow_mut() = tab.root.panes().into_iter().collect();
+                // Another tab or session fades in rather than snapping.
+                let (g, t) = shown.unwrap_or_default();
+                panes
+                    .with_animation(SharedString::from(format!("tab-{g}-{t}")), Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), |d, v| {
+                        d.opacity(0.35 + 0.65 * v)
+                    })
+                    .into_any_element()
+            }
             None => div()
                 .flex_1()
                 .min_h_0()
@@ -646,10 +709,25 @@ impl Relay {
             Node::Split { dir, children, sizes } => {
                 let row = *dir == Dir::Row;
                 let mut d = div().size_full().flex().gap(px(win::GAP)).when(!row, |d| d.flex_col());
-                for (child, share) in children.iter().zip(sizes) {
-                    let mut cell = div().flex_basis(relative(0.)).min_w_0().min_h_0().flex();
-                    cell.style().flex_grow = Some(*share);
-                    d = d.child(cell.child(self.node_view(child, focused, cx)));
+                let seen = self.term.seen.borrow();
+                let fresh: Vec<bool> = children.iter().map(|c| c.panes().iter().all(|p| !seen.contains(p))).collect();
+                for (i, (child, share)) in children.iter().zip(sizes).enumerate() {
+                    let panes = child.panes();
+                    let key = panes.first().cloned().unwrap_or_default();
+                    let leaving = panes.iter().all(|p| self.term.leaving.contains(p));
+                    let others = fresh.iter().enumerate().filter(|(j, _)| *j != i);
+                    let sibling_seen = others.clone().any(|(_, f)| !f);
+                    let sibling_fresh = others.clone().any(|(_, f)| *f);
+                    let target = if leaving { 0.0 } else { share * GROW };
+                    let mut spring = SpringAnimation::new(PANE_SPRING).to(target).with_epsilon(0.5);
+                    if let Some(from) = grow_from(fresh[i], sibling_seen, sibling_fresh) {
+                        spring = spring.from(from);
+                    }
+                    let cell = div().flex_basis(relative(0.)).min_w_0().min_h_0().flex().overflow_hidden().child(self.node_view(child, focused, cx));
+                    d = d.child(cell.with_spring(SharedString::from(format!("cell-{key}")), spring, |mut cell, grow: f32| {
+                        cell.style().flex_grow = Some(grow.max(0.0));
+                        cell
+                    }));
                 }
                 d.into_any_element()
             }
@@ -688,7 +766,7 @@ impl Relay {
             .child(icon_button(format!("pane-close-{id}"), icon::CLOSE, "Close  ⌘W", 22.).on_click(cx.listener(
                 move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    this.close_shell(&close, cx);
+                    this.close_shell_animated(&close, cx);
                 },
             )));
         div()
@@ -786,6 +864,16 @@ mod tests {
 
     fn ws(shells: &[(&str, &str)]) -> Workspace {
         Workspace { sessions: shells.iter().map(|(id, cwd)| shell(id, cwd)).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_new_pane_grows_in_beside_the_one_it_split() {
+        // Split: the new pane from nothing, the old one from all the room.
+        assert_eq!(grow_from(true, true, false), Some(0.0));
+        assert_eq!(grow_from(false, false, true), Some(GROW));
+        // A tab shown again: everything starts settled.
+        assert_eq!(grow_from(true, false, true), None);
+        assert_eq!(grow_from(false, true, false), None);
     }
 
     #[test]
