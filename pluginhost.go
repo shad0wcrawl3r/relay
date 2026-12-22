@@ -185,6 +185,12 @@ func (s *PluginHostService) SecretGet(key string) (PluginSecret, error) {
 	if err := checkPluginKey(key); err != nil && !slices.Contains(grantedSecrets, key) {
 		return PluginSecret{}, err
 	}
+	// An override in the environment wins, as it does for relay-core.
+	if slices.Contains(grantedSecrets, key) {
+		if v, ok := config.EnvSecret(key); ok {
+			return PluginSecret{Found: true, Value: v}, nil
+		}
+	}
 	v, err := keychain.Get(config.KeyringService, key)
 	if errors.Is(err, keychain.ErrNotFound) {
 		return PluginSecret{}, nil

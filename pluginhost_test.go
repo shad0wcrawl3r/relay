@@ -94,6 +94,22 @@ func TestPluginHostGrantedSecretsAreReadOnly(t *testing.T) {
 	}
 }
 
+func TestPluginHostGrantedSecretsFollowTheEnvironment(t *testing.T) {
+	s := testPluginHost(t)
+	if err := keyring.Set(config.KeyringService, "plane-client-secret", "from-keychain"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RELAY_PLANE_CLIENT_SECRET", "from-env")
+	if v, err := s.SecretGet("plane-client-secret"); err != nil || !v.Found || v.Value != "from-env" {
+		t.Fatalf("override: %+v, %v", v, err)
+	}
+	// Without it, the keychain's again.
+	t.Setenv("RELAY_PLANE_CLIENT_SECRET", "")
+	if v, err := s.SecretGet("plane-client-secret"); err != nil || v.Value != "from-keychain" {
+		t.Fatalf("no override: %+v, %v", v, err)
+	}
+}
+
 func TestPluginHostSecrets(t *testing.T) {
 	s := testPluginHost(t)
 	const key = "plugin/acme.notes/token"

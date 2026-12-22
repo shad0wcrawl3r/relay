@@ -37,6 +37,18 @@ var secrets = []secret{
 
 func (s secret) fromEnv() bool { return os.Getenv(s.env) != "" }
 
+// EnvSecret is the environment override (RELAY_…) for the secret stored
+// under the keychain account user, when one is set. Relay reads these in
+// place of the keychain; so do plugins granted the secret.
+func EnvSecret(user string) (string, bool) {
+	for _, s := range secrets {
+		if s.user == user && s.fromEnv() {
+			return os.Getenv(s.env), true
+		}
+	}
+	return "", false
+}
+
 // LoadSecrets reads secrets from the keychain, and moves any still in
 // config.toml there, scrubbing them from the file. Call it once at startup,
 // before anything reads a secret. Kept out of init so tests and tools that
