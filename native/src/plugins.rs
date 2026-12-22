@@ -45,6 +45,11 @@ pub struct State {
     pub settings: BTreeMap<String, BTreeMap<String, Value>>,
     /// Plugin id → the node's top-left corner in the editor.
     pub positions: BTreeMap<String, [f32; 2]>,
+    /// The newest plugin index seen: an older one is refused.
+    pub index_seq: u64,
+    /// Plugins installed from the index: the version and the sha256 their
+    /// binary must still have to run.
+    pub installed: BTreeMap<String, relay_plugin::index::Installed>,
 }
 
 impl State {

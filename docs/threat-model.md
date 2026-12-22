@@ -235,7 +235,24 @@ user's secrets, or sends private projects to a model.
   unlocking goes through the same OS confirmation as the UI's, and an
   unlock expires with the auto-lock. The prompt always says it's a locked
   project or module, cut to one short line, so a plugin can't reword it.
-  Nothing on this path is logged.
+  Nothing on this path is logged. In the native app relay-core reads the
+  data from the Plane plugin's board and applies its own locks to it again.
+- **Installing from the index** (`relay-plugin/src/index.rs`,
+  `native/src/plugin_store.rs`, design/plugins.md §6): the index is fetched
+  over https only when Settings → Plugins opens, and carries nothing about
+  the user. Its minisign signature must match the public key built into the
+  app, or it's refused and the index already shown stays (DI-1). An index
+  with a lower sequence number than the newest seen (kept with the plugin
+  choices, in the vault) is refused, so an old one can't be replayed to roll
+  a plugin back (DI-7). Installing shows the permissions first, refuses a
+  plugin that needs a newer Relay (DI-3), a download that isn't https, or a
+  manifest with grants, and keeps nothing unless the download's sha256
+  matches the index (DI-2). The hash is recorded in the vault and the binary
+  is checked against it before each launch, so a file changed on disk
+  doesn't run. The binary itself isn't encrypted: it has to run. Debug
+  builds can be pointed at a throwaway index (`RELAY_PLUGIN_INDEX_URL`,
+  `RELAY_PLUGIN_INDEX_KEY`); release builds use only the built-in key, and
+  until that key exists nothing can be installed from an index.
 - Plugins' log lines go to the in-memory logs under the `plugins` subsystem;
   their notifications become toasts.
 - **Known gap:** a plugin runs as the user, so an enabled plugin can do what

@@ -152,6 +152,9 @@ impl Relay {
                             if matches!(this.settings_tab, "About" | "Privacy") {
                                 this.load_about(cx);
                             }
+                            if this.settings_tab == "Plugins" {
+                                this.fetch_index(false, cx);
+                            }
                         }
                         Err(e) => this.toast(format!("Couldn't load settings: {e:#}"), true, true, cx),
                     }
@@ -314,6 +317,9 @@ impl Relay {
                         this.settings_tab = name;
                         if name == "About" || name == "Privacy" {
                             this.load_about(cx);
+                        }
+                        if name == "Plugins" {
+                            this.fetch_index(false, cx);
                         }
                         cx.notify();
                     }))

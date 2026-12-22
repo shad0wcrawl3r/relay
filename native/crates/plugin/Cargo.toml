@@ -17,6 +17,8 @@ tonic = "0.14"
 tonic-prost = "0.14"
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }
+minisign-verify = "0.3"
+sha2 = "0.10"
 
 [build-dependencies]
 protox = "0.10"
@@ -26,3 +28,6 @@ tonic-prost-build = "0.14"
 # A test plugin, used by tests/host.rs.
 name = "relay-plugin-echo"
 path = "src/bin/echo.rs"
+
+[dev-dependencies]
+minisign = "0.7"

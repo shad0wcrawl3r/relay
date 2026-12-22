@@ -471,6 +471,7 @@ impl Relay {
             .flex_col()
             .gap(px(6.))
             .child(list)
+            .child(self.store_section(cx))
             .child(div().pt(px(18.)).text_color(rgb(t::TEXT_STRONG)).child("Flow"))
             .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(
                 "Drag a node by its title. Drag from a capability output (right) to a matching input (left) to pick what feeds it; click a fed input to unhook it.",

@@ -8,6 +8,7 @@
 mod about_view;
 mod ai_form;
 mod transfer_view;
+mod plugin_store;
 mod buffer_app;
 mod buffer_view;
 mod promote_view;
@@ -145,6 +146,8 @@ pub struct Relay {
     whats_new: Option<about_view::WhatsNew>,
     /// Settings export and import.
     transfer: transfer_view::Transfer,
+    /// Installing from the plugin index.
+    store: plugin_store::Store,
     /// Plugins turned off, their links and the flow editor's layout; None
     /// until the saved state has loaded, so a launch can't overwrite it.
     plugin_state: Option<plugins::State>,
@@ -258,6 +261,7 @@ impl Relay {
             about: None,
             whats_new: None,
             transfer: Default::default(),
+            store: Default::default(),
             plugin_state: None,
             flow: Default::default(),
             plugin_host: Default::default(),

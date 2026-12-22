@@ -40,7 +40,7 @@ const FLOWS: { what: string; where: string }[] = [
   },
   {
     what: "Plugins",
-    where: "Native app only, and only what each plugin's permissions allow. Locked projects reach a plugin only with the locked-data permission, and only while you have them unlocked. In the native app the Plane plugin keeps its own encrypted copy of the board; Relay still decides what's locked.",
+    where: "Native app only, and only what each plugin's permissions allow. Locked projects reach a plugin only with the locked-data permission, and only while you have them unlocked. In the native app the Plane plugin keeps its own encrypted copy of the board; Relay still decides what's locked. Plugins installed from Relay's index are checked against its signature and their file's hash before they're installed and before each launch; the index is fetched only when you open the Plugins settings, and nothing about you is sent.",
   },
   {
     what: "Terminal",

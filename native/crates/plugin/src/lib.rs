@@ -5,6 +5,7 @@
 //! (`manifest`) says what it serves, uses, exposes and adds to the UI.
 
 pub mod gate;
+pub mod index;
 pub mod graph;
 pub mod manifest;
 pub mod process;

@@ -24,7 +24,7 @@ pub const FLOWS: &[(&str, &str)] = &[
     ("Insights", "Read-only. Dev.to's numbers come from the article list Relay already syncs. Buffer's post metrics use your sign-in, or an optional personal key kept in the keychain and used for nothing else."),
     ("AI providers", "Only what you ask them to draft. Content from private projects only goes to a provider you marked private, or Ollama and LM Studio on their default ports."),
     ("Logs", "In memory, gone when Relay quits. They never contain article text, prompts, terminal output or private projects."),
-    ("Plugins", "Native app only, and only what each plugin's permissions allow. Locked projects reach a plugin only with the locked-data permission, and only while you have them unlocked. In the native app the Plane plugin keeps its own encrypted copy of the board; Relay still decides what's locked."),
+    ("Plugins", "Native app only, and only what each plugin's permissions allow. Locked projects reach a plugin only with the locked-data permission, and only while you have them unlocked. In the native app the Plane plugin keeps its own encrypted copy of the board; Relay still decides what's locked. Plugins installed from Relay's index are checked against its signature and their file's hash before they're installed and before each launch; the index is fetched only when you open the Plugins settings, and nothing about you is sent."),
     ("Terminal", "Runs on this machine. Its connection only listens on 127.0.0.1 and needs a key made fresh at each launch."),
 ];
 

@@ -331,4 +331,20 @@ plugin's.
      yet) and the changelog; What's new shows once after an update, and
      `update:available` from the check at launch is a notice.
    Each port drops `legacy_core` and adds an `exec`.
-4. **Distribution** (`plugins.md` §6), unchanged.
+4. **Distribution** (`plugins.md` §6). The app side is done:
+   `relay-plugin/src/index.rs` verifies the minisign signature, refuses an
+   older `seq` than the newest seen (kept in the vault with the plugin
+   choices), checks min_relay, https, the sha256 and the manifest, and
+   installs into `plugins/<id>` by swapping the folder in whole; the
+   recorded hash is checked before each launch. Settings → Plugins →
+   Available (`native/src/plugin_store.rs`) fetches the index only when the
+   tab opens, shows the permissions before installing, and offers updates
+   and Remove; new plugins load after a restart, off. Index entries are
+   `{manifest, downloads: {"darwin/arm64": {url, sha256}}, closed_source,
+   source}` under `{seq, generated, plugins}`, signed as
+   `index.json.minisig` beside it. Still to do outside this repo: make the
+   index key (its secret goes in the `relay-extensions` CI secrets; put the
+   public key in `INDEX_KEY`), and the `relay-extensions` repo with the CI
+   checks DI-4 to DI-6. Debug builds can use a throwaway index through
+   `RELAY_PLUGIN_INDEX_URL` and `RELAY_PLUGIN_INDEX_KEY` (a local path
+   works).

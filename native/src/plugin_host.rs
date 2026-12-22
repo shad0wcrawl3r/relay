@@ -355,7 +355,13 @@ impl Relay {
             let posts = dir.join("posts");
             let env: Vec<(&str, PathBuf)> =
                 manifest.grants.iter().filter(|g| *g == "posts_dir").map(|_| ("RELAY_POSTS_DIR", posts.clone())).collect();
+            // One installed from the index runs only while its file still
+            // has the hash it was installed with.
+            let record = state.installed.get(&id).cloned();
             let start = cx.background_executor().spawn(async move {
+                if let Some(record) = &record {
+                    relay_plugin::index::verify_installed(&exec, record)?;
+                }
                 let env: Vec<(&str, &std::path::Path)> = env.iter().map(|(k, v)| (*k, v.as_path())).collect();
                 let (plugin, events) = Plugin::start_with_env(&exec, &manifest, plugins::RELAY_VERSION, &run, bridge, &env)?;
                 // Its settings first, before anything else reaches it.
