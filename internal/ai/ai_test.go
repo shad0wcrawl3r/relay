@@ -256,6 +256,38 @@ func TestNormaliseEndpoint(t *testing.T) {
 	}
 }
 
+func TestOllamaAddressesMeanItsV1(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://10.13.0.10:11434":         "http://10.13.0.10:11434/v1",
+		"http://10.13.0.10:11434/":        "http://10.13.0.10:11434/v1",
+		"http://10.13.0.10:11434/api":     "http://10.13.0.10:11434/v1",
+		"http://10.13.0.10:11434/api/v1/": "http://10.13.0.10:11434/v1",
+		"http://10.13.0.10:11434/v1":      "http://10.13.0.10:11434/v1",
+		"https://proxy.example/ollama":    "https://proxy.example/ollama",
+	} {
+		if got, err := NormaliseEndpointFor("ollama", raw); err != nil || got != want {
+			t.Errorf("ollama %q: got %q, %v", raw, got, err)
+		}
+	}
+	// Other providers keep what was typed.
+	if got, _ := NormaliseEndpointFor("openai", "https://x.io"); got != "https://x.io" {
+		t.Errorf("openai: got %q", got)
+	}
+	if got, _ := NormaliseEndpointFor("lmstudio", "http://10.0.0.2:1234"); got != "http://10.0.0.2:1234/v1" {
+		t.Errorf("lmstudio: got %q", got)
+	}
+}
+
+func TestASavedOllamaAddressIsReadAsV1(t *testing.T) {
+	config.Override(func(cfg *config.Config) {
+		cfg.AI.Endpoints = map[string]string{"ollama": "http://10.13.0.10:11434/api/v1"}
+	})
+	t.Cleanup(func() { config.Override(func(c *config.Config) { c.AI.Endpoints = nil }) })
+	if got := New().Endpoint("ollama"); got != "http://10.13.0.10:11434/v1" {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestNoSelectionIsNoProvider(t *testing.T) {
 	if _, err := New().Complete(context.Background(), Local(), "", "", "s", "u"); !errors.Is(err, ErrNoProvider) {
 		t.Fatalf("err = %v", err)

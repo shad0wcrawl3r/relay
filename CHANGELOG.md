@@ -10,6 +10,7 @@ that heading to the new version.
 ## Unreleased
 
 - Two copies of Relay signed in to Plane no longer knock each other's sign-in out.
+- Ollama and LM Studio on another machine work when given just their address (or Ollama's /api path); Relay used to get "404" for every request.
 
 ## 0.1.4 — 2026-11-13
 

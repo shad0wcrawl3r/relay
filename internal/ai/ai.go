@@ -97,9 +97,39 @@ func (c *Client) Default(id string) string { return c.base[id] }
 // Endpoint returns the provider's base URL, honouring a custom one.
 func (c *Client) Endpoint(id string) string {
 	if custom := config.GetConfig().AI.Endpoints[id]; custom != "" {
-		return custom
+		return openAIPath(id, custom)
 	}
 	return c.base[id]
+}
+
+// openAIPath points an Ollama or LM Studio address at its OpenAI-compatible
+// API, /v1, when it was given as the server (no path) or with Ollama's own
+// /api prefix: "http://host:11434", ".../api" and ".../api/v1" all mean
+// ".../v1". Other paths, and other providers, are left as typed.
+func openAIPath(id, endpoint string) string {
+	if id != "ollama" && id != "lmstudio" {
+		return endpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return endpoint
+	}
+	switch strings.TrimRight(u.Path, "/") {
+	case "", "/api", "/api/v1", "/v1":
+		u.Path = "/v1"
+		return u.String()
+	}
+	return endpoint
+}
+
+// NormaliseEndpointFor is NormaliseEndpoint, then openAIPath for providers
+// whose servers are often given by address alone.
+func NormaliseEndpointFor(id, raw string) (string, error) {
+	endpoint, err := NormaliseEndpoint(raw)
+	if err != nil || endpoint == "" {
+		return endpoint, err
+	}
+	return openAIPath(id, endpoint), nil
 }
 
 // Local reports whether the provider's endpoint is on this machine. It looks

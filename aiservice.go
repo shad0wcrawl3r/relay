@@ -100,7 +100,7 @@ func (s *AIService) SetEndpoint(provider, endpoint string) (AIStatus, error) {
 	if _, ok := ai.Find(provider); !ok {
 		return AIStatus{}, errors.New("unknown provider")
 	}
-	endpoint, err := ai.NormaliseEndpoint(endpoint)
+	endpoint, err := ai.NormaliseEndpointFor(provider, endpoint)
 	if err != nil {
 		return AIStatus{}, err
 	}
