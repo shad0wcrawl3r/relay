@@ -16,13 +16,13 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Entity, Focusable, SharedString, SpringAnimation, SpringConfig, Window, div, ease_out_quint,
-    prelude::*, px, relative, rgb,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, DragMoveEvent, Entity, Focusable, SharedString, SpringAnimation, SpringConfig,
+    SpringPlayback, Window, div, ease_out_quint, prelude::*, px, relative, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
 use term_proto::{Info, Status};
 
-use crate::layout::{Dir, Node, Tab};
+use crate::layout::{self, Dir, Node, Tab, Zone};
 use crate::terminal::{self, Restart, TerminalView};
 use crate::termhost::{HostEvent, TermHost};
 use crate::theme::{self as t, icon, win};
@@ -96,7 +96,45 @@ pub struct Workspace {
     pub leaving: HashSet<String>,
     /// The panes drawn last frame, so a new one grows in beside them.
     seen: RefCell<HashSet<String>>,
+    /// While a pane is dragged: the pane under it and where it would land.
+    pub drop: Option<(String, Zone)>,
 }
+
+/// Dragging the gap after child `index` of the split at `path`.
+pub struct SplitDrag {
+    pub path: Vec<usize>,
+    pub index: usize,
+}
+
+/// Dragging a pane by its header.
+pub struct PaneDrag {
+    pub id: String,
+}
+
+/// What follows the pointer while dragging: nothing for a divider, the
+/// pane's name for a pane.
+struct DragGhost(Option<SharedString>);
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        match &self.0 {
+            None => div(),
+            Some(label) => div()
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .bg(rgb(win::PILL))
+                .border_1()
+                .border_color(rgb(win::EDGE_FOCUS))
+                .text_color(rgb(win::TITLE))
+                .text_size(px(12.))
+                .child(label.clone()),
+        }
+    }
+}
+
+/// A pane never gets narrower or shorter than this while dragging.
+const MIN_PANE: f32 = 120.0;
 
 /// Split shares are drawn ×1000 as flex-grow, so a pane growing from zero
 /// never leaves the row's grow total under 1 (where flex stops filling).
@@ -661,7 +699,7 @@ impl Relay {
                     .flex()
                     .pr(px(win::GAP))
                     .pb(px(win::GAP))
-                    .child(self.node_view(&tab.root, &tab.focused, cx));
+                    .child(self.node_view(&tab.root, &tab.focused, &[], cx));
                 *self.term.seen.borrow_mut() = tab.root.panes().into_iter().collect();
                 // Another tab or session fades in rather than snapping.
                 let (g, t) = shown.unwrap_or_default();
@@ -703,15 +741,49 @@ impl Relay {
             .into_any_element()
     }
 
-    fn node_view(&self, node: &Node, focused: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn node_view(&self, node: &Node, focused: &str, path: &[usize], cx: &mut Context<Self>) -> AnyElement {
         match node {
             Node::Pane(id) => self.pane_view(id, id == focused, cx),
             Node::Split { dir, children, sizes } => {
                 let row = *dir == Dir::Row;
-                let mut d = div().size_full().flex().gap(px(win::GAP)).when(!row, |d| d.flex_col());
+                let id = SharedString::from(format!("split-{path:?}"));
+                let here = path.to_vec();
+                // Dragging a divider: the shares follow the pointer.
+                let mut d = div().id(id).size_full().flex().when(!row, |d| d.flex_col()).on_drag_move(cx.listener(
+                    move |this, ev: &DragMoveEvent<SplitDrag>, _, cx| {
+                        let drag = ev.drag(cx);
+                        if drag.path != here {
+                            return;
+                        }
+                        let (pos, origin, size) = if row {
+                            (ev.event.position.x, ev.bounds.origin.x, ev.bounds.size.width)
+                        } else {
+                            (ev.event.position.y, ev.bounds.origin.y, ev.bounds.size.height)
+                        };
+                        let size = f32::from(size);
+                        if size <= 0.0 {
+                            return;
+                        }
+                        let at = f32::from(pos - origin) / size;
+                        let index = drag.index;
+                        let ws = &mut this.term;
+                        if let Some(tab) = ws.groups.get_mut(ws.active).and_then(|g| g.tabs.get_mut(g.active))
+                            && let Some(Node::Split { sizes, .. }) = tab.root.split_at_mut(&here)
+                        {
+                            layout::drag_boundary(sizes, index, at, MIN_PANE / size);
+                            cx.notify();
+                        }
+                    },
+                ));
+                // While a divider is dragged the panes follow it exactly; the
+                // springs are for splits, closes and moves.
+                let dragging = cx.has_active_drag();
                 let seen = self.term.seen.borrow();
                 let fresh: Vec<bool> = children.iter().map(|c| c.panes().iter().all(|p| !seen.contains(p))).collect();
                 for (i, (child, share)) in children.iter().zip(sizes).enumerate() {
+                    if i > 0 {
+                        d = d.child(divider(path, i - 1, row));
+                    }
                     let panes = child.panes();
                     let key = panes.first().cloned().unwrap_or_default();
                     let leaving = panes.iter().all(|p| self.term.leaving.contains(p));
@@ -720,10 +792,15 @@ impl Relay {
                     let sibling_fresh = others.clone().any(|(_, f)| *f);
                     let target = if leaving { 0.0 } else { share * GROW };
                     let mut spring = SpringAnimation::new(PANE_SPRING).to(target).with_epsilon(0.5);
+                    if dragging && !leaving {
+                        spring = spring.playback(SpringPlayback::Completed);
+                    }
                     if let Some(from) = grow_from(fresh[i], sibling_seen, sibling_fresh) {
                         spring = spring.from(from);
                     }
-                    let cell = div().flex_basis(relative(0.)).min_w_0().min_h_0().flex().overflow_hidden().child(self.node_view(child, focused, cx));
+                    let mut sub = path.to_vec();
+                    sub.push(i);
+                    let cell = div().flex_basis(relative(0.)).min_w_0().min_h_0().flex().overflow_hidden().child(self.node_view(child, focused, &sub, cx));
                     d = d.child(cell.with_spring(SharedString::from(format!("cell-{key}")), spring, |mut cell, grow: f32| {
                         cell.style().flex_grow = Some(grow.max(0.0));
                         cell
@@ -732,6 +809,19 @@ impl Relay {
                 d.into_any_element()
             }
         }
+    }
+
+    /// Drops a dragged pane where the pointer shows: beside the pane under
+    /// it, or swapped with it.
+    fn drop_pane_on(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((target, zone)) = self.term.drop.take() else { return };
+        let ws = &mut self.term;
+        if let Some(tab) = ws.groups.get_mut(ws.active).and_then(|g| g.tabs.get_mut(g.active))
+            && tab.move_pane(id, &target, zone)
+        {
+            ws.needs_focus = true;
+        }
+        cx.notify();
     }
 
     /// A pane is a card with a slim header: what runs in it and where, and,
@@ -743,12 +833,15 @@ impl Relay {
         let cwd = info.map(|s| sessions::tilde(&s.cwd)).unwrap_or_default();
         let (pick, close, right, down) = (id.to_string(), id.to_string(), id.to_string(), id.to_string());
         let hover: SharedString = format!("pane-{id}").into();
-        let tools = div()
-            .flex_none()
+        // The split buttons give up their room first on a narrow pane; close
+        // always stays.
+        let splits = div()
+            .flex_shrink(4.)
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(2.))
-            .when(!focused, |d| d.invisible().group_hover(hover.clone(), |d| d.visible()))
             .child(icon_button(format!("pane-right-{id}"), icon::SPLIT_RIGHT, "Split right  ⌘D", 22.).on_click(cx.listener(
                 move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
@@ -763,15 +856,55 @@ impl Relay {
                     this.split(Dir::Column, cx);
                 },
             )))
-            .child(icon_button(format!("pane-close-{id}"), icon::CLOSE, "Close  ⌘W", 22.).on_click(cx.listener(
+            ;
+        let tools = div()
+            .flex_shrink(4.)
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .when(!focused, |d| d.invisible().group_hover(hover.clone(), |d| d.visible()))
+            .child(splits)
+            .child(icon_button(format!("pane-close-{id}"), icon::CLOSE, "Close  ⌘W", 22.).flex_none().on_click(cx.listener(
                 move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.close_shell_animated(&close, cx);
                 },
             )));
+        // Where a pane dragged over this one would land, shown while it's
+        // over it.
+        let drop_zone = match &self.term.drop {
+            Some((target, zone)) if target == id && cx.has_active_drag() => Some(zone_overlay(*zone)),
+            _ => None,
+        };
+        let (me, dropped_on) = (id.to_string(), id.to_string());
         div()
             .id(SharedString::from(format!("pane-{id}")))
             .group(hover)
+            .relative()
+            .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<PaneDrag>, _, cx| {
+                let inside = ev.bounds.contains(&ev.event.position) && ev.drag(cx).id != me;
+                let next = inside.then(|| {
+                    let w = f32::from(ev.bounds.size.width).max(1.0);
+                    let h = f32::from(ev.bounds.size.height).max(1.0);
+                    let x = f32::from(ev.event.position.x - ev.bounds.origin.x) / w;
+                    let y = f32::from(ev.event.position.y - ev.bounds.origin.y) / h;
+                    (me.clone(), layout::zone_at(x, y))
+                });
+                let ours = this.term.drop.as_ref().is_some_and(|(t, _)| *t == me);
+                if next.is_some() && this.term.drop != next {
+                    this.term.drop = next;
+                    cx.notify();
+                } else if next.is_none() && ours {
+                    this.term.drop = None;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(move |this, d: &PaneDrag, _, cx| {
+                if d.id != dropped_on {
+                    this.drop_pane_on(&d.id, cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -800,10 +933,14 @@ impl Relay {
                     )
                     .child(
                         div()
-                            .flex_none()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(if focused { win::TITLE } else { win::MUTED }))
-                            .child(label),
+                            .child(label.clone()),
                     )
                     .child(
                         div()
@@ -816,10 +953,38 @@ impl Relay {
                             .child(cwd),
                     )
                     .child(tools)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.focus_shell(&pick, cx))),
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.focus_shell(&pick, cx)))
+                    // Drag a pane by its header onto another.
+                    .on_drag(PaneDrag { id: id.to_string() }, move |_, _, _, cx| {
+                        let ghost: SharedString = label.clone().into();
+                        cx.new(|_| DragGhost(Some(ghost)))
+                    }),
             )
             .child(div().flex_1().min_h_0().child(view))
+            .children(drop_zone)
             .into_any_element()
+    }
+}
+
+/// The gap between two panes of a split; drag it to resize them.
+fn divider(path: &[usize], index: usize, row: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("divider-{path:?}-{index}")))
+        .flex_none()
+        .when(row, |d| d.w(px(win::GAP)).h_full().cursor(CursorStyle::ResizeColumn))
+        .when(!row, |d| d.h(px(win::GAP)).w_full().cursor(CursorStyle::ResizeRow))
+        .on_drag(SplitDrag { path: path.to_vec(), index }, |_, _, _, cx| cx.new(|_| DragGhost(None)))
+}
+
+/// The part of a pane a dropped pane would take, tinted.
+fn zone_overlay(zone: Zone) -> gpui::Div {
+    let d = div().absolute().rounded(px(win::R_PANE)).bg(rgba(0x60a5fa26)).border_1().border_color(rgba(0x60a5fa99));
+    match zone {
+        Zone::Left => d.top_0().bottom_0().left_0().w(relative(0.5)),
+        Zone::Right => d.top_0().bottom_0().right_0().w(relative(0.5)),
+        Zone::Top => d.left_0().right_0().top_0().h(relative(0.5)),
+        Zone::Bottom => d.left_0().right_0().bottom_0().h(relative(0.5)),
+        Zone::Center => d.inset_0(),
     }
 }
 
