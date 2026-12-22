@@ -407,7 +407,8 @@ impl Relay {
             )
             .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(
                 "Close it any time with Escape; it picks up where you left off.",
-            )),
+            ))
+            .child(self.guide_import_note(cx)),
             Step::Buffer => {
                 let mut s = section("Connect Buffer", "Relay sends LinkedIn posts through your Buffer account. Nothing is posted until you review it.");
                 if g.known.done(Step::Buffer) {

@@ -7,6 +7,7 @@
 
 mod about_view;
 mod ai_form;
+mod transfer_view;
 mod buffer_app;
 mod buffer_view;
 mod promote_view;
@@ -142,6 +143,8 @@ pub struct Relay {
     about: Option<about_view::About>,
     /// What's new, shown once after an update.
     whats_new: Option<about_view::WhatsNew>,
+    /// Settings export and import.
+    transfer: transfer_view::Transfer,
     /// Plugins turned off, their links and the flow editor's layout; None
     /// until the saved state has loaded, so a launch can't overwrite it.
     plugin_state: Option<plugins::State>,
@@ -254,6 +257,7 @@ impl Relay {
             settings_tab: settings::SETTINGS_TABS[0],
             about: None,
             whats_new: None,
+            transfer: Default::default(),
             plugin_state: None,
             flow: Default::default(),
             plugin_host: Default::default(),
@@ -568,6 +572,14 @@ impl Relay {
         // Only when the frame itself has focus: not the terminal, an input
         // or the palette.
         if !self.focus.is_focused(window) {
+            return;
+        }
+        if self.transfer.exported.is_some() {
+            if ks.key == "escape" {
+                cx.stop_propagation();
+                self.transfer.exported = None;
+                cx.notify();
+            }
             return;
         }
         if self.guide.is_some() {
@@ -1134,6 +1146,7 @@ impl Render for Relay {
             .when(self.inbox_open, |d| d.child(self.inbox_view(cx)))
             .children(self.guide_view(cx))
             .children(self.whats_new_view(cx))
+            .children(self.transfer_view(cx))
             .children(self.palette_view(cx))
             .children(self.shortcuts_view(cx))
             .child(self.toasts_view(cx))

@@ -524,6 +524,11 @@ impl Relay {
                 div().text_color(rgb(t::WARN)).child(secrets),
             ));
         }
+        body = body.child(Self::row(
+            "Move to another computer",
+            "Export saves your settings and API keys to Downloads, locked with six words. Import them on the other computer. Nothing leaves this one unless you move the file.",
+            self.transfer_buttons(cx),
+        ));
         let test_copy = s.saved.get("testCopy").and_then(Value::as_bool).unwrap_or(false);
         let hint = if test_copy {
             "This is a test copy (RELAY_APP_DIR): only its folder is deleted. Keychain entries belong to your own Relay and stay."
