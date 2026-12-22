@@ -62,6 +62,10 @@ pub struct SettingsView {
     pub buffer_app: Option<crate::buffer_app::BufferAppForm>,
     /// The model provider form (AI).
     pub ai: Option<crate::ai_form::AiForm>,
+    /// PlaneService.UnlockMethod's reply (Privacy).
+    pub unlock_method: Option<Value>,
+    /// The lock key being changed, while SetLockable runs.
+    pub lock_busy: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -144,6 +148,7 @@ impl Relay {
                             if let Some(s) = this.settings.as_mut() {
                                 s.ai = Some(ai);
                             }
+                            this.load_unlock_method(cx);
                         }
                         Err(e) => this.toast(format!("Couldn't load settings: {e:#}"), true, true, cx),
                     }
@@ -195,6 +200,8 @@ impl Relay {
             insights_busy: false,
             buffer_app: None,
             ai: None,
+            unlock_method: None,
+            lock_busy: None,
             _subs: subs,
         }
     }
@@ -244,9 +251,11 @@ impl Relay {
                             this.apply_terminal_settings(&v);
                             let card = this.settings.as_mut().and_then(|s| s.buffer_app.take());
                             let ai = this.settings.as_mut().and_then(|s| s.ai.take());
+                            let method = this.settings.as_mut().and_then(|s| s.unlock_method.take());
                             let mut view = this.settings_view(v, tmux_conf, window, cx);
                             view.buffer_app = card;
                             view.ai = ai;
+                            view.unlock_method = method;
                             this.settings = Some(view);
                             this.toast("Settings saved", false, false, cx);
                         }
@@ -346,6 +355,9 @@ impl Relay {
         let Some(s) = &self.settings else { return self.not_loaded() };
         let get = |k: &str| as_text(s.saved.get(k).unwrap_or(&Value::Null));
         let mut body = div().flex().flex_col();
+        if tab == "Privacy" {
+            body = body.child(self.data_flows(cx)).child(self.lock_rows(cx));
+        }
         if tab == "Plane" {
             let connected = s.saved.get("planeConnected").and_then(Value::as_bool).unwrap_or(false);
             let conn = if s.plane_busy && !connected {

@@ -312,5 +312,12 @@ plugin's.
      Buffer-board ones. `Locked.Data` now only has what relay-core synced
      itself, which in the native app is nothing; third-party plugins that
      need locked items are a follow-up (ask the Plane plugin).
+     Settings → Privacy (`native/src/settings_privacy.rs`) has the data
+     flows (kept word for word with `DataFlows.tsx` by a test), how
+     unlocking confirms it's you (`PlaneService.UnlockMethod`), and the
+     projects and modules to lock, from the snapshot, through
+     `PlaneService.SetLockable` (taking one off asks the OS). The update
+     check switch waits for What's new: the native relay-core doesn't
+     serve UpdateService.
    Each port drops `legacy_core` and adds an `exec`.
 4. **Distribution** (`plugins.md` §6), unchanged.

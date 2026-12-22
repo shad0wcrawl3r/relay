@@ -34,6 +34,18 @@ pub struct Project {
     pub states: Vec<State>,
     pub items: Vec<Item>,
     pub cycles: Vec<Cycle>,
+    /// Modules (sub-projects); a locked project sends none.
+    pub modules: Vec<Module>,
+}
+
+/// A Plane module, with whether it's lockable (`private`) and locked now.
+#[derive(Deserialize, Default, Clone)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Module {
+    pub id: String,
+    pub name: String,
+    pub private: bool,
+    pub locked: bool,
 }
 
 /// A Plane cycle: dates only (YYYY-MM-DD, possibly with a time).

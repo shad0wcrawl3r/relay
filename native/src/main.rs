@@ -27,6 +27,7 @@ mod posts_view;
 mod prefs;
 mod settings;
 mod settings_publishing;
+mod settings_privacy;
 mod shortcuts;
 mod sidebar;
 mod sessions;
