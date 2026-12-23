@@ -26,8 +26,57 @@ pub fn after(method: &str, result: &Value) -> Option<(&'static str, Value)> {
     ))
 }
 
+/// View counts worth a `devto:milestone`.
+pub const MILESTONES: &[i64] = &[100, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000];
+
+/// The highest milestone `views` has passed.
+fn reached(views: i64) -> i64 {
+    MILESTONES.iter().copied().take_while(|&m| views >= m).last().unwrap_or(0)
+}
+
+/// `devto:milestone` events for a List reply's published articles whose
+/// views passed a new milestone since `seen` (article ID → milestone),
+/// which it updates. With no `seen` yet (`None`) it only records where
+/// articles are, so the first sync doesn't announce every old article.
+pub fn milestones(seen: &mut Option<std::collections::BTreeMap<i64, i64>>, list: &Value) -> Vec<Value> {
+    let first = seen.is_none();
+    let seen = seen.get_or_insert_default();
+    let mut out = vec![];
+    for r in list["posts"].as_array().into_iter().flatten().filter(|r| r["published"] == true) {
+        let id = r["devtoId"].as_i64().unwrap_or(0);
+        let m = reached(r["views"].as_i64().unwrap_or(0));
+        if id == 0 || m <= seen.get(&id).copied().unwrap_or(0) {
+            continue;
+        }
+        seen.insert(id, m);
+        if !first {
+            out.push(json!({"id": id, "title": r["title"], "url": r["url"], "views": r["views"], "milestone": m}));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn milestones_are_new_crossings_only() {
+        let list = |views: i64| json!({"posts": [
+            {"devtoId": 7, "published": true, "views": views, "title": "T", "url": "https://dev.to/t"},
+            {"devtoId": 8, "published": false, "views": 9999},
+        ]});
+        let mut seen = None;
+        // The first look records, and announces nothing.
+        assert!(milestones(&mut seen, &list(150)).is_empty());
+        assert!(milestones(&mut seen, &list(400)).is_empty());
+        let e = milestones(&mut seen, &list(1_200));
+        assert_eq!((e.len(), e[0]["milestone"].as_i64(), e[0]["url"].as_str()), (1, Some(1_000), Some("https://dev.to/t")));
+        assert!(milestones(&mut seen, &list(1_300)).is_empty());
+        // A new article that passes one later is announced.
+        let mut l = list(1_300);
+        l["posts"].as_array_mut().unwrap().push(json!({"devtoId": 9, "published": true, "views": 120, "title": "N"}));
+        assert_eq!(milestones(&mut seen, &l)[0]["id"], 9);
+    }
+
     use super::*;
 
     fn post() -> Value {

@@ -3,7 +3,8 @@
 //! `{{ tags | join(", ") }}`, `{% if url %}…{% endif %}`, `| tojson`).
 //!
 //! Events: `devto:published`, `devto:draft` (the article's public fields,
-//! never its body) and `buffer:failed` (IDs, channel, error). Hook URLs
+//! never its body), `devto:milestone` (an article passed 100, 500, 1,000…
+//! views: id, title, url, views, milestone) and `buffer:failed` (IDs, channel, error). Hook URLs
 //! and headers are secrets (they often carry a token): never log them, or
 //! a rendered body.
 
@@ -23,6 +24,7 @@ const MAX_BODY: usize = 64 << 10;
 pub enum Trigger {
     Published,
     Draft,
+    Milestone,
     BufferFailed,
 }
 
@@ -31,6 +33,7 @@ impl Trigger {
         match s {
             "Article published" => Some(Trigger::Published),
             "Draft sent to Dev.to" => Some(Trigger::Draft),
+            "Article passed a views milestone" => Some(Trigger::Milestone),
             "Buffer post failed" => Some(Trigger::BufferFailed),
             _ => None,
         }
@@ -40,6 +43,7 @@ impl Trigger {
         match self {
             Trigger::Published => "devto:published",
             Trigger::Draft => "devto:draft",
+            Trigger::Milestone => "devto:milestone",
             Trigger::BufferFailed => "buffer:failed",
         }
     }
@@ -167,6 +171,7 @@ fn default_text(ctx: &Value) -> String {
     match s("event").as_str() {
         "devto:published" => format!("Published: {} {}", s("title"), s("url")).trim().to_string(),
         "devto:draft" => format!("Draft sent to Dev.to: {}", s("title")),
+        "devto:milestone" => format!("{} passed {} views {}", s("title"), ctx["milestone"].as_i64().unwrap_or(0), s("url")).trim().to_string(),
         "buffer:failed" => format!("A Buffer post failed on {}: {}", s("channel"), s("error")),
         e => format!("Relay: {e}"),
     }
@@ -267,6 +272,14 @@ mod tests {
 
     fn hook(format: Format, template: &str) -> Hook {
         Hook { slot: 1, on: Trigger::Published, url: "https://example.com/h".into(), format, template: template.into(), header: String::new() }
+    }
+
+    #[test]
+    fn milestones_have_a_default_text() {
+        assert_eq!(Trigger::from_choice("Article passed a views milestone").map(Trigger::event), Some("devto:milestone"));
+        let ctx = context("devto:milestone", &json!({"title": "T", "url": "https://dev.to/t", "views": 1042, "milestone": 1000}));
+        assert_eq!(default_text(&ctx), "T passed 1000 views https://dev.to/t");
+        assert_eq!(render("{{ title }}: {{ milestone }}+", &ctx).unwrap(), "T: 1000+");
     }
 
     fn published() -> Value {

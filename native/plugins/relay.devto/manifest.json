@@ -22,7 +22,8 @@
   ],
   "emits": [
     "devto:draft",
-    "devto:published"
+    "devto:published",
+    "devto:milestone"
   ],
   "requires": [
     {

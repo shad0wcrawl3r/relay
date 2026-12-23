@@ -2,7 +2,8 @@
 //! relay_plugin::sdk for the protocol.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use relay_devto::forem::Forem;
 use relay_devto::posts::Store;
@@ -12,6 +13,24 @@ use relay_plugin::sdk::{self, Ctx};
 /// Relay's own keychain entry for the Dev.to key, which this built-in
 /// plugin may read (its `secret:devto-api-key` grant).
 const KEY: &str = "relay:devto-api-key";
+
+/// Emits `devto:milestone` for articles that passed a new view count, and
+/// remembers it in the vault (IDs and numbers only).
+fn milestones(c: &Ctx, seen: &Mutex<Option<Option<BTreeMap<i64, i64>>>>, list: &serde_json::Value) {
+    const VAULT: &str = "milestones";
+    let mut g = seen.lock().unwrap_or_else(|e| e.into_inner());
+    let state = g.get_or_insert_with(|| c.vault_get(VAULT).ok().flatten().and_then(|b| serde_json::from_slice(&b).ok()));
+    let before = state.clone();
+    let events = relay_devto::events::milestones(state, list);
+    if *state != before
+        && let Ok(b) = serde_json::to_vec(state)
+    {
+        let _ = c.vault_put(VAULT, &b);
+    }
+    for e in events {
+        let _ = c.emit("devto:milestone", e);
+    }
+}
 
 fn main() {
     // The posts folder, shared with the Wails app (the `posts_dir` grant).
@@ -40,6 +59,8 @@ fn main() {
     #[cfg(not(debug_assertions))]
     let forem = Forem::default();
     let posts = PostService::new(store, forem, key, log);
+    // Milestones already announced (events::milestones), loaded on first use.
+    let seen: Mutex<Option<Option<BTreeMap<i64, i64>>>> = Mutex::default();
     sdk::serve(env!("CARGO_PKG_VERSION"), move |c, method, args| {
         if ctx.get().is_none() {
             let _ = ctx.set(c.clone());
@@ -51,6 +72,9 @@ fn main() {
                     && let Some((event, data)) = relay_devto::events::after(m, v)
                 {
                     let _ = c.emit(event, data);
+                }
+                if let ("List", Ok(v)) = (m, &r) {
+                    milestones(c, &seen, v);
                 }
                 r
             }

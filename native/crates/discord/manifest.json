@@ -11,7 +11,7 @@
     { "capability": "articles", "optional": true },
     { "capability": "plane-items", "optional": true }
   ],
-  "listens": ["devto:published"],
+  "listens": ["devto:published", "devto:milestone"],
   "contributes": {
     "commands": [
       { "id": "discord-status", "title": "Discord: connection status", "call": "DiscordService.Status" }
@@ -21,7 +21,7 @@
       { "key": "bot_token", "title": "Bot token", "kind": "secret", "help": "Developer Portal → Bot → Reset Token. Kept in your keychain." },
       { "key": "owners", "title": "Who may use /relay", "kind": "string", "help": "Discord user IDs, separated by commas (Settings → Advanced → Developer Mode, then right-click your name → Copy User ID). Nobody else gets an answer." },
       { "key": "announce_channel", "title": "Announce in channel", "kind": "string", "help": "Optional: a channel ID where published articles are posted, with a link." },
-      { "key": "announce_on", "title": "Announce", "kind": "choice", "choices": ["Off", "Articles when published"], "default": "Off" }
+      { "key": "announce_on", "title": "Announce", "kind": "choice", "choices": ["Off", "Articles when published", "Articles when published, and their views milestones"], "default": "Off" }
     ]
   }
 }

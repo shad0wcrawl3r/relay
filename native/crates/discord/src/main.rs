@@ -209,14 +209,17 @@ fn main() {
             Ok(Value::Null)
         }
         "Relay.Event" => {
-            if args.first().and_then(Value::as_str) != Some("devto:published") {
-                return Ok(Value::Null);
-            }
+            let event = args.first().and_then(Value::as_str).unwrap_or("");
             let cfg = shared.lock().unwrap_or_else(|e| e.into_inner()).cfg.clone();
-            if !cfg.announce || !relay_discord::is_snowflake(&cfg.announce_channel) {
+            let wanted = match event {
+                "devto:published" => cfg.announce,
+                "devto:milestone" => cfg.milestones,
+                _ => false,
+            };
+            if !wanted || !relay_discord::is_snowflake(&cfg.announce_channel) {
                 return Ok(Value::Null);
             }
-            let Some(msg) = announcement(args.get(1).unwrap_or(&Value::Null)) else { return Ok(Value::Null) };
+            let Some(msg) = announcement(event, args.get(1).unwrap_or(&Value::Null)) else { return Ok(Value::Null) };
             let token = c.secret_get("bot_token").ok().flatten().unwrap_or_default();
             let c = c.clone();
             std::thread::spawn(move || match rest(token.trim(), "POST", &format!("/channels/{}/messages", cfg.announce_channel), &msg) {

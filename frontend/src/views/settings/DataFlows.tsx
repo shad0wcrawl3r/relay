@@ -36,7 +36,7 @@ const FLOWS: { what: string; where: string }[] = [
   },
   {
     what: "Webhooks",
-    where: "Native app, when you set them up. Only the events you pick: an article's title, description, tags and public link (never its body), or a failed Buffer post's channel and error. Hook URLs stay in the keychain, and they must be https unless they're on your own network.",
+    where: "Native app, when you set them up. Only the events you pick: an article's title, description, tags, views and public link (never its body), or a failed Buffer post's channel and error. Hook URLs stay in the keychain, and they must be https unless they're on your own network.",
   },
   {
     what: "Discord",

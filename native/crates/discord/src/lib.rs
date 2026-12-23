@@ -24,6 +24,7 @@ pub struct Config {
     pub owners: Vec<String>,
     pub announce_channel: String,
     pub announce: bool,
+    pub milestones: bool,
 }
 
 impl Config {
@@ -33,7 +34,8 @@ impl Config {
             app_id: get("app_id"),
             owners: get("owners").split([',', ' ']).map(str::trim).filter(|s| is_snowflake(s)).map(str::to_string).collect(),
             announce_channel: get("announce_channel"),
-            announce: get("announce_on") == "Articles when published",
+            announce: get("announce_on").starts_with("Articles when published"),
+            milestones: get("announce_on") == "Articles when published, and their views milestones",
         }
     }
 }
@@ -211,9 +213,14 @@ fn items_message(l: &Value, search: &str) -> Value {
     message(format!("{}{}", lines.join("\n"), if more > 0 { format!("\n…and {more} more. Narrow it with search.") } else { String::new() }))
 }
 
-/// The channel message for a published article.
-pub fn announcement(data: &Value) -> Option<Value> {
+/// The channel message for a published article, or for one that passed a
+/// views milestone (`devto:milestone`).
+pub fn announcement(event: &str, data: &Value) -> Option<Value> {
     let url = data["url"].as_str().filter(|u| u.starts_with("https://"))?;
+    let content = match event {
+        "devto:milestone" => format!("Passed {} views", data["milestone"].as_i64().filter(|m| *m > 0)?),
+        _ => "New article".to_string(),
+    };
     let title = clip(data["title"].as_str().unwrap_or(""), 200);
     let tags: Vec<String> = data["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).map(|t| format!("#{t}")).collect();
     let mut embed = json!({"title": title, "url": url, "color": 0x3b49df});
@@ -224,7 +231,7 @@ pub fn announcement(data: &Value) -> Option<Value> {
         embed["footer"] = json!({"text": tags.join(" ")});
     }
     Some(json!({
-        "content": "New article",
+        "content": content,
         "embeds": [embed],
         "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Read it", "url": url}]}],
         "allowed_mentions": {"parse": []},
@@ -320,10 +327,13 @@ mod tests {
 
     #[test]
     fn announcements_need_a_public_link() {
-        let a = announcement(&json!({"title": "T", "url": "https://dev.to/me/t", "tags": ["rust"], "description": "D"})).unwrap();
+        let a = announcement("devto:published", &json!({"title": "T", "url": "https://dev.to/me/t", "tags": ["rust"], "description": "D"})).unwrap();
+        assert_eq!(a["content"], "New article");
+        let m = announcement("devto:milestone", &json!({"title": "T", "url": "https://dev.to/me/t", "milestone": 1000})).unwrap();
+        assert_eq!(m["content"], "Passed 1000 views");
         assert_eq!(a["embeds"][0]["footer"]["text"], "#rust");
         assert_eq!(a["components"][0]["components"][0]["url"], "https://dev.to/me/t");
-        assert!(announcement(&json!({"title": "T", "url": ""})).is_none());
+        assert!(announcement("devto:published", &json!({"title": "T", "url": ""})).is_none());
     }
 
     #[test]

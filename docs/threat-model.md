@@ -267,8 +267,10 @@ user's secrets, or sends private projects to a model.
   the plugin logs that an event was saved or removed, nothing more.
 - **The Webhook plugin** (`native/crates/webhook`, `relay.webhook`, installed
   from the index) sends up to three webhooks when Relay emits an event the
-  user picked: an article published, a draft sent to Dev.to, or a failed
-  Buffer post. Dev.to's events carry the article's ID, title, description,
+  user picked: an article published, a draft sent to Dev.to, an article
+  passing a views milestone (100, 500, 1,000…), or a failed Buffer post.
+  The Dev.to plugin remembers which milestones it announced (article IDs
+  and numbers, vault-encrypted), and its first look announces nothing. Dev.to's events carry the article's ID, title, description,
   tags, series, canonical and public links, never the body; Buffer's carry
   IDs, the channel and the error, never post text. Each hook's body comes
   from the user's template (minijinja, a fuel limit and 64 KiB cap, no file
@@ -288,7 +290,8 @@ user's secrets, or sends private projects to a model.
   which never includes private or lockable projects or modules, unlocked or
   not. It can't send, publish or promote anything: those stay confirmed
   actions in Relay. Optionally it posts published articles (title,
-  description, tags, public link) to one channel the user picked. Logs name
+  description, tags, public link), and if chosen their views milestones,
+  to one channel the user picked. Logs name
   the subcommand only, never what was typed or answered, and never the token.
 - **The Leak check plugin** (`native/crates/leakcheck`, `relay.leakcheck`,
   installed from the index) has no permissions: no network, vault, secrets
