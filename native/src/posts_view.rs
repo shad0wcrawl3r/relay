@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{
+use gpui::{AnimationExt, 
     ClickEvent, Context, Entity, Focusable, SharedString, Subscription, Window, div, prelude::*, px, rgb, rgba,
 };
 use serde_json::{Value, json};
@@ -215,8 +215,13 @@ pub fn shown_rows<'a>(list: &'a Value, filter: Filter, search: &str) -> Vec<&'a 
 }
 
 pub(crate) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
+    use crate::ui::fade;
+    let id: SharedString = id.into();
+    // Hover fades in and out (ui/fade.rs).
+    let h = fade::hover_state(&id);
     let d = div()
-        .id(id.into())
+        .id(id.clone())
+        .on_hover(fade::hover(id))
         .h(px(30.))
         .px(px(12.))
         .flex()
@@ -227,9 +232,12 @@ pub(crate) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>
         .cursor_pointer()
         .child(label.into());
     if primary {
-        d.bg(rgb(t::TEXT_STRONG)).text_color(rgb(t::BG)).hover(|d| d.bg(rgb(t::TEXT)))
+        d.bg(fade::mix(t::TEXT_STRONG, t::TEXT, h)).text_color(rgb(t::BG))
     } else {
-        d.border_1().border_color(rgb(t::BORDER)).text_color(rgb(t::TEXT_STRONG)).hover(|d| d.bg(rgb(t::BUTTON_HOVER)))
+        d.border_1()
+            .border_color(fade::mix(t::BORDER, t::BORDER_STRONG, h))
+            .text_color(rgb(t::TEXT_STRONG))
+            .bg(fade::mix_rgba(fade::clear(t::BUTTON_HOVER), rgb(t::BUTTON_HOVER), h))
     }
 }
 
@@ -1555,6 +1563,12 @@ impl Relay {
                     .occlude()
                     .child(div().text_size(px(16.)).text_color(rgb(t::TEXT_STRONG)).child(title.to_string()))
                     .child(body),
+            )
+            // The backdrop fades in and the dialog rises into place.
+            .with_animation(
+                SharedString::from(format!("dialog-{title}")),
+                gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+                |d, v| d.opacity(v).pt(px(16. * (1. - v))),
             )
             .into_any_element()
     }

@@ -4,7 +4,7 @@
 //! own pieces move (they need dialogs, the browser and the keychain flows).
 //! Save sends the whole form back, secrets blank, which Go reads as "keep".
 
-use gpui::{ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px, rgb};
+use gpui::{AnimationExt, ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*, px, rgb};
 use serde_json::{Value, json};
 
 use crate::theme as t;
@@ -307,16 +307,23 @@ impl Relay {
         let nav = div().w(px(170.)).flex_none().flex().flex_col().gap(px(2.)).pt(px(28.)).px(px(12.)).children(
             names.into_iter().map(|name| {
                 let active = name == tab;
+                // Hover and selection fade (ui/fade.rs).
+                let key = SharedString::from(format!("settings-tab-{name}"));
+                let h = crate::ui::fade::hover_state(&key);
+                let a = crate::ui::fade::state(&SharedString::from(format!("active:{key}")), active);
+                let bg = crate::ui::fade::mix_rgba(crate::ui::fade::mix_rgba(crate::ui::fade::clear(t::NAV_HOVER), rgb(t::NAV_HOVER), h), rgb(t::NAV_ACTIVE), a);
                 div()
-                    .id(SharedString::from(format!("settings-tab-{name}")))
+                    .id(key.clone())
+                    .on_hover(crate::ui::fade::hover(key))
                     .px(px(10.))
                     .py(px(7.))
                     .rounded(px(t::R_BUTTON))
                     .cursor_pointer()
-                    .when(active, |d| d.bg(rgb(t::NAV_ACTIVE)).text_color(rgb(t::TEXT_STRONG)))
-                    .when(!active, |d| d.text_color(rgb(t::TEXT_MUTED)).hover(|d| d.bg(rgb(t::NAV_HOVER)).text_color(rgb(t::TEXT_STRONG))))
+                    .bg(bg)
+                    .text_color(crate::ui::fade::mix(t::TEXT_MUTED, t::TEXT_STRONG, h.max(a)))
                     .child(name)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        crate::ui::fade::pump(window, cx);
                         this.settings_tab = name;
                         if name == "About" || name == "Privacy" {
                             this.load_about(cx);
@@ -355,7 +362,12 @@ impl Relay {
                         .flex_col()
                         .gap(px(4.))
                         .child(div().text_size(px(20.)).text_color(rgb(t::TEXT_STRONG)).child(tab))
-                        .child(body),
+                        // Another tab's content fades in.
+                        .child(div().child(body).with_animation(
+                            SharedString::from(format!("settings-body-{tab}")),
+                            gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+                            |d, v| d.opacity(v).mt(px(4. * (1. - v))),
+                        )),
                 ),
             )
             .into_any_element()

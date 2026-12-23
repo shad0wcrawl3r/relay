@@ -49,7 +49,7 @@ mod ui;
 
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, KeyDownEvent, Menu, MenuItem,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    Animation, AnimationExt, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use std::sync::Arc;
@@ -477,6 +477,8 @@ impl Relay {
     }
 
     fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        // The sidebar's selection fades across.
+        ui::fade::pump(window, cx);
         self.changed_views.retain(|v| plugins::route_for_view(v).as_ref() != Some(&route));
         if self.route != route {
             self.route = route;
@@ -1018,7 +1020,7 @@ impl Relay {
             .gap(px(8.))
             .children(self.toasts.shown.iter().map(|toast| {
                 let id = toast.id;
-                div()
+                let card = div()
                     .id(("toast", id as usize))
                     .flex()
                     .gap(px(10.))
@@ -1060,7 +1062,13 @@ impl Relay {
                                 this.toasts.dismiss(id);
                                 cx.notify();
                             })),
-                    )
+                    );
+                // Slides in from the right.
+                card.with_animation(
+                    ("toast-in", id as usize),
+                    Animation::new(Duration::from_millis(220)).with_easing(gpui::ease_out_quint()),
+                    |d, v| d.opacity(v).ml(px(40. * (1. - v))),
+                )
             }))
     }
 }
@@ -1175,7 +1183,16 @@ impl Render for Relay {
             .text_size(px(13.))
             .text_color(rgb(t::TEXT))
             .child(self.sidebar(cx))
-            .child(div().flex_1().h_full().overflow_hidden().child(self.main_view(cx)))
+            .child(
+                div().flex_1().h_full().overflow_hidden().child(
+                    // A new page fades in rather than snapping.
+                    div().size_full().child(self.main_view(cx)).with_animation(
+                        SharedString::from(format!("page-{:?}", self.route)),
+                        Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+                        |d, v| d.opacity(0.4 + 0.6 * v),
+                    ),
+                ),
+            )
             .when(self.inbox_open, |d| d.child(self.inbox_view(cx)))
             .children(self.guide_view(cx))
             .children(self.event_dialog(cx))

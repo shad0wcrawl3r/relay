@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, AnyElement, ClickEvent, Context, ElementId, SharedString, Window, div, ease_out_quint, prelude::*, px, rgb};
+use gpui::{Animation, AnimationExt, AnyElement, ClickEvent, Context, ElementId, SharedString, Window, div, prelude::*, px, rgb};
 
 use crate::theme::{self as t, icon};
 use relay_plugin::manifest::Section;
@@ -62,8 +62,16 @@ impl Relay {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let rail = self.rail;
+        // Hover and selection fade (ui/fade.rs); ids are element ids' text.
+        let key = SharedString::from(format!("{id:?}"));
+        let h = crate::ui::fade::hover_state(&key);
+        let a = crate::ui::fade::state(&SharedString::from(format!("active:{key}")), active);
+        let bg = crate::ui::fade::mix_rgba(crate::ui::fade::clear(t::NAV_HOVER), rgb(t::NAV_HOVER), h);
+        let bg = crate::ui::fade::mix_rgba(bg, rgb(t::NAV_ACTIVE), a);
+        let fg = crate::ui::fade::mix(t::TEXT_MUTED, t::TEXT_STRONG, h.max(a));
         div()
             .id(id)
+            .on_hover(crate::ui::fade::hover(key))
             .flex()
             .items_center()
             .gap(px(10.))
@@ -72,8 +80,8 @@ impl Relay {
             .cursor_pointer()
             .when(rail, |d| d.w(px(44.)).justify_center())
             .when(!rail, |d| d.px(px(10.)))
-            .when(active, |d| d.bg(rgb(t::NAV_ACTIVE)).text_color(rgb(t::TEXT_STRONG)))
-            .when(!active, |d| d.text_color(rgb(t::TEXT_MUTED)).hover(|d| d.bg(rgb(t::NAV_HOVER)).text_color(rgb(t::TEXT_STRONG))))
+            .bg(bg)
+            .text_color(fg)
             .child(icon.render())
             .when(!rail, |d| {
                 d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
@@ -323,26 +331,26 @@ impl Relay {
                         ),
                 )
                 .child(div().child(if self.signin_open { "▾" } else { "▴" }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.signin_open = !this.signin_open;
+                    crate::ui::fade::pump(window, cx);
                     cx.notify();
                 }))
         });
         // Opening grows the group from the bottom edge: the header rises and
         // the entries are drawn under it as it goes (each 34px plus a 2px gap).
         let full = n as f32 * 36. - 2.;
-        let body = open.then(|| {
+        // Opens and closes both ways (ui/fade.rs), drawn from the bottom edge.
+        let p = if self.rail { 1. } else { crate::ui::fade::state(&SharedString::from("needs-action-open"), open) };
+        let body = (p > 0.).then(|| {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
                 .overflow_hidden()
+                .h(px(full * p))
+                .opacity(0.3 + 0.7 * p)
                 .children(items)
-                .with_animation(
-                    SharedString::from(format!("signin-open-{n}")),
-                    Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
-                    move |d, v| d.h(px(full * v)).opacity(0.3 + 0.7 * v),
-                )
         });
         Some(div().flex().flex_col().gap(px(2.)).children(header).children(body))
     }

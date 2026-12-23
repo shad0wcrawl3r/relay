@@ -305,6 +305,13 @@ user's secrets, or sends private projects to a model.
   reach the plugin. Findings show in a dialog; the user goes back or sends
   anyway. If the check can't run, the dialog says so rather than sending
   silently. Nothing is kept or logged.
+- **Plugin settings pages** (`contributes.settings_page`, `relay_plugin::page`):
+  a plugin may have its own Settings tab, but it sends data, not UI code.
+  Relay calls `Relay.SettingsPage` with the plugin's own settings and draws
+  the blocks it returns after checking them: fields must be the plugin's
+  own settings (secrets stay write-only, as in the generic form), buttons
+  may only call the plugin's own services, and a page is capped in size
+  and depth. A page that fails the check isn't drawn.
 - Plugins' log lines go to the in-memory logs under the `plugins` subsystem;
   their notifications become toasts.
 - **Known gap:** a plugin runs as the user, so an enabled plugin can do what
