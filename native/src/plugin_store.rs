@@ -18,7 +18,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui::{ClickEvent, Context, SharedString, div, prelude::*, px, rgb};
+use gpui::{Animation, AnimationExt, ClickEvent, Context, SharedString, div, ease_out_quint, prelude::*, px, rgb};
 use relay_plugin::index::{self, Entry, Index};
 use relay_plugin::manifest::Permission;
 
@@ -143,6 +143,7 @@ impl Relay {
         let platform = index::platform();
         let needs_restart = plugins::needs_restart(&entry.manifest);
         let entry_name = entry.manifest.name.clone();
+        let changes = plugins::views_changed_by(&entry.manifest);
         let task = cx.background_executor().spawn(async move {
             let d = index::check(&entry, plugins::RELAY_VERSION, &platform)?;
             let bytes = get(&d.url, index::MAX_DOWNLOAD).map_err(|e| format!("Couldn't download {}: {e}", entry.manifest.name))?;
@@ -166,6 +167,7 @@ impl Relay {
                             this.store.restart = true;
                         }
                         let name = entry_name.clone();
+                        this.changed_views.extend(changes.iter().copied());
                         this.toast(if update { format!("{name} updated.") } else { format!("{name} installed and on.") }, false, false, cx);
                         this.reload_plugins(update.then(|| id.clone()), cx);
                     }
@@ -181,6 +183,9 @@ impl Relay {
     /// Turns a plugin from the index off, removes its folder and forgets it.
     fn remove_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(dir) = self.plugin_host.app_dir.clone() else { return };
+        if let Some(p) = plugins::catalog().get(id) {
+            self.changed_views.extend(plugins::views_changed_by(&p.manifest));
+        }
         if let Some(state) = self.plugin_state.as_mut() {
             state.on.remove(id);
             state.installed.remove(id);
@@ -281,7 +286,7 @@ impl Relay {
                             .child(dim(what))
                             .when(!e.source.is_empty(), |d| d.child(source_link(&format!("index-src-{id}"), &e.source))),
                     )
-                    .child(action),
+                    .child(div().flex_none().child(action)),
             );
             if self.store.confirm.as_deref() == Some(id.as_str()) {
                 let mut perms: Vec<Permission> = m.permissions.clone();
@@ -310,7 +315,6 @@ impl Relay {
                             dim("Starts right away, no restart needed.".into())
                         })
                         .when(e.closed_source, |d| d.child(dim("Its source isn't published; only its reviewed build is.".into())))
-                        .when(!e.source.is_empty(), |d| d.child(source_link("index-source", &e.source)))
                         .child(
                             div()
                                 .flex()
@@ -321,6 +325,12 @@ impl Relay {
                                     cx.notify();
                                 })))
                                 .child(button("index-confirm", "Install", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.install_plugin(&go, cx)))),
+                        )
+                        // Slides down from under its row.
+                        .with_animation(
+                            SharedString::from(format!("index-confirm-{id}")),
+                            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                            |d, v| d.mt(px(-10. * (1. - v))).opacity(v),
                         ),
                 );
             }
@@ -339,9 +349,12 @@ fn source_link(id: &str, url: &str) -> gpui::AnyElement {
     let url = url.to_string();
     div()
         .flex()
+        .min_w_0()
+        .max_w_full()
+        .overflow_hidden()
         .gap(px(4.))
         .text_size(px(12.))
-        .child(div().text_color(rgb(t::TEXT_DIM)).child("Source:"))
+        .child(div().flex_none().text_color(rgb(t::TEXT_DIM)).child("Source:"))
         .child(
             div()
                 .id(SharedString::from(id.to_string()))

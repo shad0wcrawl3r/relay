@@ -279,19 +279,23 @@ impl Relay {
                     cx.notify();
                 }))
         });
+        // Opening grows the group from the bottom edge: the header rises and
+        // the entries are drawn under it as it goes (each 34px plus a 2px gap).
+        let full = n as f32 * 36. - 2.;
         let body = open.then(|| {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
+                .overflow_hidden()
                 .children(items)
                 .with_animation(
                     SharedString::from(format!("signin-open-{n}")),
-                    Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-                    |d, v| d.opacity(v).mt(px(12. * (1. - v))),
+                    Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+                    move |d, v| d.h(px(full * v)).opacity(0.3 + 0.7 * v),
                 )
         });
-        Some(div().flex().flex_col().gap(px(2.)).children(body).children(header))
+        Some(div().flex().flex_col().gap(px(2.)).children(header).children(body))
     }
 
     /// The built-in plugins' sidebar entries for one section, in order.
@@ -302,7 +306,15 @@ impl Relay {
                 continue;
             }
             let Some(r) = plugins::route_for_view(&e.view) else { continue };
-            let badge = if r == Route::Attention { self.attention_badge() } else { None };
+            let mut badge = if r == Route::Attention { self.attention_badge() } else { None };
+            // A plugin changed what this view shows: a dot until it's opened.
+            if self.changed_views.contains(e.view.as_str()) {
+                let dot = div().size(px(7.)).rounded_full().bg(rgb(0x60a5fa)).into_any_element();
+                badge = Some(match badge {
+                    Some(b) => div().flex().items_center().gap(px(6.)).child(b).child(dot).into_any_element(),
+                    None => dot,
+                });
+            }
             let id = ElementId::from(SharedString::from(format!("nav-{}", e.id)));
             let item = self.nav_item(id, self.route == r, Icon::Glyph(icon::by_name(&e.icon)), e.title.into(), badge, Self::go_to(r), cx);
             out.push(item.into_any_element());

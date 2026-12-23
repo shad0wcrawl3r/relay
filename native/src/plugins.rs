@@ -228,6 +228,17 @@ pub fn route_for_view(view: &str) -> Option<Route> {
     })
 }
 
+/// The built-in views that call a service some plugin may serve: installing,
+/// updating or removing that plugin changes what the view shows.
+const VIEW_SERVICES: &[(&str, &str)] = &[("timeline", "CalendarService"), ("posts", "LeakCheckService")];
+
+/// The views a plugin's install or removal changes.
+pub fn views_changed_by(m: &Manifest) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = VIEW_SERVICES.iter().filter(|(_, s)| m.services.iter().any(|x| x == s)).map(|(v, _)| *v).collect();
+    out.dedup();
+    out
+}
+
 /// Whether a plugin with its own process claims `service` (on or off), so
 /// relay-core's own copy must stay quiet. relay-core is told at launch
 /// (`RELAY_PLANE_BY_PLUGIN` for PlaneService).
@@ -281,6 +292,17 @@ mod tests {
         // The built-ins are still there.
         assert!(super::catalog().get("relay.devto").is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugins_mark_the_views_they_change() {
+        let m = |services: &str| relay_plugin::manifest::Manifest::parse(&format!(
+            r#"{{"id":"x.v","name":"V","publisher":"X","version":"0.1.0","min_relay":"0.0.0","exec":"x","services":{services}}}"#
+        ))
+        .unwrap();
+        assert_eq!(super::views_changed_by(&m(r#"["CalendarService"]"#)), ["timeline"]);
+        assert_eq!(super::views_changed_by(&m(r#"["LeakCheckService"]"#)), ["posts"]);
+        assert!(super::views_changed_by(&m(r#"["DiscordService"]"#)).is_empty());
     }
 
     #[test]

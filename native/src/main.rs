@@ -166,6 +166,8 @@ pub struct Relay {
     buffer_signed_in: Option<bool>,
     /// The sidebar's bottom group (not signed in, not set up) is open.
     signin_open: bool,
+    /// Sidebar views a plugin change touched, marked until opened.
+    changed_views: std::collections::BTreeSet<&'static str>,
     timeline: Option<timeline_view::TimelineView>,
 }
 
@@ -276,6 +278,7 @@ impl Relay {
             buffer: None,
             buffer_signed_in: None,
             signin_open: false,
+            changed_views: Default::default(),
             timeline: None,
         };
         relay.go(route, window, cx);
@@ -464,6 +467,7 @@ impl Relay {
     }
 
     fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.changed_views.retain(|v| plugins::route_for_view(v).as_ref() != Some(&route));
         if self.route != route {
             self.route = route;
             self.refresh_rows();
