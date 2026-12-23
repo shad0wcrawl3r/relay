@@ -331,7 +331,12 @@ plugin's.
      yet) and the changelog; What's new shows once after an update, and
      `update:available` from the check at launch is a notice.
    Each port drops `legacy_core` and adds an `exec`.
-4. **Distribution** (`plugins.md` §6). The app side is done:
+4. **Distribution** (`plugins.md` §6). The built-ins ship inside the app:
+   `native/scripts/package-macos.sh` puts relay-devto, relay-buffer and
+   relay-plane beside relay-native in `Relay.app/Contents/MacOS`, where the
+   app starts them; the bundle's signature covers them, so they carry no
+   separate hash. Developer ID signing and notarisation are CI's, not done
+   yet. For third-party plugins the app side is done:
    `relay-plugin/src/index.rs` verifies the minisign signature, refuses an
    older `seq` than the newest seen (kept in the vault with the plugin
    choices), checks min_relay, https, the sha256 and the manifest, and

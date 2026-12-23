@@ -18,7 +18,8 @@ terminal (Go-owned background sessions, in-app splits, Warp-style blocks).
   Packages under `internal/`: `ai`, `backup`, `buffer`, `config`, `devto`, `logs`, `plane` (OAuth app-installation
   flow, API client, locks), `posts`, `term`, `unlock`, `vault`. Wails services live in the root package (`*service.go`).
 - Frontend: `frontend/` — React 18 + TS + Vite, Tailwind v4 + shadcn/ui (zinc, dark).
-- Build/run: `wails3 dev`, `wails3 build` (Taskfile).
+- Build/run: `wails3 dev`, `wails3 build` (Taskfile). Native app: `native/scripts/package-macos.sh` builds `bin/native/Relay.app`
+  (relay-native, relay-core, relay-term-host and the built-in plugins, ad-hoc signed) and a zip with its sha256; version from `build/config.yml`.
 
 ## Releasing
 - Never push a `v*` tag or create a GitHub release by hand. Releases come from CI.

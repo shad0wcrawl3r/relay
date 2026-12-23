@@ -26,8 +26,9 @@ const BUILTIN: [&str; 4] = [
     include_str!("../plugins/relay.terminal/manifest.json"),
 ];
 
-/// The app's version, which manifests' min_relay is compared with.
-pub const RELAY_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The app's version (build/config.yml, by build.rs), which manifests'
+/// min_relay is compared with.
+pub const RELAY_VERSION: &str = env!("RELAY_APP_VERSION");
 
 /// What's saved: the choices, settings, and where each node sits in the
 /// flow editor.
@@ -245,6 +246,13 @@ pub fn check_core_call(method: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_version_is_relays() {
+        let config = include_str!("../../build/config.yml");
+        assert!(config.contains(&format!("version: \"{RELAY_VERSION}\"")), "RELAY_VERSION {RELAY_VERSION} isn't build/config.yml's");
+        assert!(relay_plugin::manifest::parse_version(RELAY_VERSION).is_some_and(|v| v > (0, 0, 0)));
+    }
     use super::*;
 
     #[test]

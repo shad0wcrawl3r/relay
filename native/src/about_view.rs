@@ -42,7 +42,7 @@ pub fn build_rows(b: &Value) -> Vec<(&'static str, String)> {
         ("Commit date", or_unknown(str_of(b, "commitDate"))),
         ("Platform", or_unknown(str_of(b, "platform"))),
         ("Go", or_unknown(str_of(b, "go"))),
-        ("Interface", format!("Native (GPUI), relay-native {}", env!("CARGO_PKG_VERSION"))),
+        ("Interface", "Native (GPUI)".to_string()),
     ]
 }
 
