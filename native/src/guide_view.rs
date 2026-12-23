@@ -38,7 +38,7 @@ pub const STEPS: [(Step, &str); 7] = [
     (Step::Done, "Done"),
 ];
 
-const DEVTO_KEYS: &str = "https://dev.to/settings/extensions";
+pub(crate) const DEVTO_KEYS: &str = "https://dev.to/settings/extensions";
 
 /// What's set up; None while it's being asked.
 #[derive(Default, Clone, Debug, PartialEq)]

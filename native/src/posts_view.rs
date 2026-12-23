@@ -61,6 +61,8 @@ pub enum Dialog {
     DevtoDelete { published: bool },
     /// Ship: a post about what you finished (ship_view.rs).
     Ship,
+    /// No Dev.to key yet: paste one.
+    DevtoKey,
 }
 
 pub struct OpenPost {
@@ -105,6 +107,9 @@ pub struct PostsView {
     pub remove_promos: bool,
     /// Showing the preview instead of the editor.
     pub preview: bool,
+    /// The Dev.to key being added (Dialog::DevtoKey), and why it was refused.
+    pub devto_key: Entity<TextInput>,
+    pub key_error: Option<String>,
     /// A post was asked for (from an item's linked posts), so the first
     /// list doesn't open the newest one over it.
     pub asked: bool,
@@ -297,6 +302,18 @@ impl Relay {
             InputEvent::Changed => cx.notify(),
             _ => {}
         }));
+        let devto_key = cx.new(|cx| TextInput::new("Paste your Dev.to API key", cx).masked());
+        subs.push(cx.subscribe_in(&devto_key, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Submit => this.save_devto_key(window, cx),
+            InputEvent::Cancel => this.close_post_dialog(window, cx),
+            InputEvent::Changed => {
+                if let Some(v) = this.posts.as_mut() {
+                    v.key_error = None;
+                }
+                cx.notify()
+            }
+            _ => {}
+        }));
         let ship_since = cx.new(|cx| TextInput::new("YYYY-MM-DD", cx));
         let ship_notes = cx.new(|cx| TextEditor::new("What it was like, what you learned, what's next. The draft only says what's here or above.", cx));
         subs.push(cx.subscribe_in(&ship_since, window, |this, _, ev: &InputEvent, window, cx| match ev {
@@ -340,6 +357,8 @@ impl Relay {
             canonical,
             remove_promos: true,
             preview: false,
+            devto_key,
+            key_error: None,
             asked: false,
             _subs: subs,
         });
@@ -813,13 +832,17 @@ impl Relay {
 
     pub(crate) fn open_post_dialog(&mut self, d: Dialog, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.posts.as_mut() else { return };
-        let image = matches!(d, Dialog::Image);
+        let input = match d {
+            Dialog::Image => Some(v.image.clone()),
+            Dialog::DevtoKey => Some(v.devto_key.clone()),
+            _ => None,
+        };
         if matches!(d, Dialog::Unpublish | Dialog::DevtoDelete { .. }) {
             v.remove_promos = true;
         }
+        v.key_error = None;
         v.dialog = Some(d);
-        if image {
-            let input = v.image.clone();
+        if let Some(input) = input {
             input.update(cx, |i, cx| i.set_text("", cx));
             input.read(cx).focus_handle(cx).focus(window, cx);
         } else {
@@ -912,8 +935,9 @@ impl Relay {
                 }))
         };
         let synced = crate::plane::synced_ago(str_of(&list, "syncedAt"), now);
-        let footer = if bool_of(&list, "noKey") {
-            ("No Dev.to key: add it in the Relay app's Settings".to_string(), t::WARN)
+        let no_key = bool_of(&list, "noKey");
+        let footer = if no_key {
+            ("No Dev.to key".to_string(), t::WARN)
         } else if !str_of(&list, "error").is_empty() {
             (format!("Dev.to sync failed: {}", str_of(&list, "error")), t::DANGER)
         } else if v.syncing {
@@ -1020,8 +1044,54 @@ impl Relay {
                             .child(icon::SYNC)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.sync_posts(cx))),
                     )
-                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(rgb(footer.1)).truncate().child(footer.0)),
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(rgb(footer.1)).truncate().child(footer.0))
+                    .when(no_key, |d| {
+                        d.child(
+                            button("devto-add-key", "Add key", true)
+                                .flex_none()
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_post_dialog(Dialog::DevtoKey, window, cx))),
+                        )
+                    }),
             )
+    }
+
+    /// Saves the Dev.to key (relay-core checks it with Dev.to first), then
+    /// syncs.
+    fn save_devto_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let Some(v) = self.posts.as_mut().filter(|v| !v.busy) else { return };
+        let key = v.devto_key.read(cx).text().trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        v.busy = true;
+        v.key_error = None;
+        cx.notify();
+        let call = core.call("SettingsService.SaveDevtoKey", vec![json!(key)]);
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let res = call.await;
+            cx.update_window(handle, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    let Some(v) = this.posts.as_mut() else { return };
+                    v.busy = false;
+                    match res {
+                        Ok(s) if s["devtoKeySet"] == true => {
+                            v.devto_key.update(cx, |i, cx| i.set_text("", cx));
+                            this.close_post_dialog(window, cx);
+                            // Settings shows the key as saved next time it opens.
+                            this.settings = None;
+                            this.sync_posts(cx);
+                        }
+                        Ok(_) => v.key_error = Some("Dev.to didn't take that key.".into()),
+                        Err(e) => v.key_error = Some(format!("{e:#}")),
+                    }
+                    cx.notify();
+                })
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn post_main(&self, v: &PostsView, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1329,6 +1399,46 @@ impl Relay {
             Dialog::Insights => return self.insights_dialog(cx),
             Dialog::Promotions => return self.promotions_dialog(cx),
             Dialog::Ship => return self.ship_dialog(cx),
+            Dialog::DevtoKey => {
+                let ready = !v.devto_key.read(cx).text().trim().is_empty() && !v.busy;
+                return Some(self.dialog_frame(
+                    "Add your Dev.to key",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .text_color(rgb(t::TEXT_MUTED))
+                                .child(
+                                    div()
+                                        .id("devto-key-link")
+                                        .cursor_pointer()
+                                        .text_color(rgb(0x93c5fd))
+                                        .child("1. Open Dev.to → Settings → Extensions.")
+                                        .on_click(|_, _, cx| cx.open_url(crate::guide_view::DEVTO_KEYS)),
+                                )
+                                .child("2. Under DEV Community API Keys, give it a name (e.g. Relay) and click Generate API Key.")
+                                .child("3. Paste it here. Relay checks it with Dev.to, then keeps it in your keychain."),
+                        )
+                        .child(div().px(px(10.)).py(px(7.)).rounded(px(t::R_BUTTON)).border_1().border_color(rgb(t::BORDER)).child(v.devto_key.clone()))
+                        .when_some(v.key_error.clone(), |d, e| d.child(div().text_size(px(12.)).text_color(rgb(t::DANGER)).child(e)))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(button("devto-key-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_post_dialog(window, cx))))
+                                .child(
+                                    button("devto-key-save", if v.busy { "Checking…" } else { "Save key" }, ready)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_devto_key(window, cx))),
+                                ),
+                        ),
+                ));
+            }
             Dialog::Series | Dialog::AiUse | Dialog::PlaneLinks | Dialog::Details | Dialog::Unpublish | Dialog::DevtoDelete { .. } => return None,
             Dialog::Publish => (
                 "Publish on Dev.to?",
