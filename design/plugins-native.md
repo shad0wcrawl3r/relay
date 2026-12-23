@@ -297,13 +297,15 @@ plugin's.
      never show. Plane cycles mark the days they start and end, and the weeks
      either side peek in, faded, to step to.
    - **Calendar** (2026-12-23): `relay-calendar` (`native/crates/calendar`,
-     `relay.calendar`, macOS only for now) puts the Mac's calendars
+     `relay.calendar`, macOS only for now; installed from the
+     relay-extensions index, not built in) puts the Mac's calendars
      (EventKit: every account the Calendar app has) on the Timeline, both
      ways: events for the window shown, reread every minute while it's open,
      and Add event / edit / delete saved straight to the calendar
      (`native/src/calendar_view.rs`). New `calendar` permission; macOS asks
-     on Connect Calendar. It shares the Timeline's sidebar entry with Buffer
-     (entries with the same id show once), so Timeline stays with Buffer off.
+     on Connect Calendar. Installed plugins can't add sidebar entries yet,
+     so the Timeline's comes from Dev.to and Buffer both (entries with the
+     same id show once): it stays when either is off.
      Other platforms and services come later as their own plugins.
    - **Plane is third:** `relay-plane` (`native/crates/plane`), switched
      to `exec` on 2026-12-17. PlaneService and ShipLogService keep Go's

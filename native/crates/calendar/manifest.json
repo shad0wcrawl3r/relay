@@ -16,23 +16,5 @@
   ],
   "provides": [
     "calendar-events"
-  ],
-  "contributes": {
-    "views": [
-      {
-        "id": "timeline",
-        "title": "Timeline"
-      }
-    ],
-    "sidebar": [
-      {
-        "id": "timeline",
-        "title": "Timeline",
-        "icon": "calendar",
-        "section": "top",
-        "view": "timeline",
-        "order": 1
-      }
-    ]
-  }
+  ]
 }

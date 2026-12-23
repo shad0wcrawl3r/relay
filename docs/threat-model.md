@@ -254,7 +254,8 @@ user's secrets, or sends private projects to a model.
   `RELAY_PLUGIN_INDEX_KEY`); release builds use only the built-in key, and
   until that key exists nothing can be installed from an index.
 - **The Calendar plugin** (`native/crates/calendar`, `relay.calendar`, macOS
-  only) reads and writes the Mac's calendars through EventKit. It needs the
+  only; not built in: installed from the index like any other, so it starts
+  off and is checked as above) reads and writes the Mac's calendars through EventKit. It needs the
   `calendar` permission, shown on its card, and macOS's own consent, asked
   only when the user clicks Connect Calendar on the Timeline (the usage text
   is in the plugin's embedded Info.plist and the app's). It reads the events

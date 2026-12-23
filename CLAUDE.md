@@ -105,7 +105,8 @@ terminal (Go-owned background sessions, in-app splits, Warp-style blocks).
 - Planning in Buffer (`[planning] BUFFER`) is **experimental** in Relay because the upstream API is; keep it labelled so in the UI and docs. `internal/planning` maps Buffer content items (an Experimental Buffer API) to a
   board project (`buffer-plan`, source "buffer"); PlaneService routes its writes to `bufferplan.go`. Columns before
   posting are "Relay: …" tags; Scheduled/Published come from the item's posts and can't be dragged into. Card text stays in memory.
-- Calendar (native app, macOS only): the `relay.calendar` plugin (`native/crates/calendar`, EventKit) shows the Mac's calendars on the
+- Calendar (native app, macOS only): the `relay.calendar` plugin (`native/crates/calendar`, EventKit; not built in, installed from
+  the relay-extensions index, its manifest is `crates/calendar/manifest.json`) shows the Mac's calendars on the
   Timeline and saves the events the user adds, edits or deletes there (`calendar_view.rs`). Relay keeps no copy (only hidden calendar IDs);
   never log event text. macOS asks for access only when the user clicks Connect Calendar.
 - Posts are local markdown files in the OS app-storage dir.

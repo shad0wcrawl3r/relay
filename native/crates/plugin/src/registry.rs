@@ -248,7 +248,7 @@ impl Registry {
 
     /// Sidebar entries of enabled plugins, by section and then order.
     /// Sidebar entries of enabled plugins, one per id: plugins that feed the
-    /// same page (Timeline: Buffer and Calendar) share its entry.
+    /// same page (Timeline: Dev.to and Buffer) share its entry.
     pub fn sidebar(&self) -> Vec<SidebarEntry> {
         let mut seen = std::collections::HashSet::new();
         let mut out: Vec<SidebarEntry> = self

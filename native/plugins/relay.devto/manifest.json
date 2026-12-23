@@ -31,6 +31,10 @@
       {
         "id": "posts",
         "title": "Posts"
+      },
+      {
+        "id": "timeline",
+        "title": "Timeline"
       }
     ],
     "sidebar": [
@@ -41,6 +45,14 @@
         "section": "write",
         "view": "posts",
         "order": 0
+      },
+      {
+        "id": "timeline",
+        "title": "Timeline",
+        "icon": "calendar",
+        "section": "top",
+        "view": "timeline",
+        "order": 1
       }
     ],
     "commands": [

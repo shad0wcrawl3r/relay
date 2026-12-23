@@ -8,7 +8,6 @@
 #     relay-devto       built-in plugins, started from beside the app
 #     relay-buffer
 #     relay-plane
-#     relay-calendar
 #
 # and a zip of it with its sha256. The version is build/config.yml's, as
 # for the Wails app; the Info.plist is written here from it, so releasing
@@ -60,7 +59,7 @@ if [[ -n "$target" ]]; then
   cargo_target=(--target "$target")
   rust_out="$root/native/target/$target/release"
 fi
-bins=(relay-native relay-term-host relay-devto relay-buffer relay-plane relay-calendar)
+bins=(relay-native relay-term-host relay-devto relay-buffer relay-plane)
 pkgs=()
 for b in "${bins[@]}"; do pkgs+=(-p "$b"); done
 (cd native && cargo build --release --locked ${cargo_target[@]+"${cargo_target[@]}"} "${pkgs[@]}")
@@ -106,6 +105,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 		<string>13.0.0</string>
 		<key>NSHighResolutionCapable</key>
 		<true/>
+		<!-- For the Calendar plugin, installed from Relay's index: macOS asks on the app's behalf. -->
 		<key>NSCalendarsFullAccessUsageDescription</key>
 		<string>Relay shows your calendars' events on its Timeline, and adds or changes events there when you ask.</string>
 		<key>NSCalendarsUsageDescription</key>

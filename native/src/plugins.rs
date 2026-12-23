@@ -19,12 +19,11 @@ use serde_json::Value;
 use crate::Route;
 
 /// Built-in manifests, in load order.
-const BUILTIN: [&str; 5] = [
+const BUILTIN: [&str; 4] = [
     include_str!("../plugins/relay.plane/manifest.json"),
     include_str!("../plugins/relay.devto/manifest.json"),
     include_str!("../plugins/relay.buffer/manifest.json"),
     include_str!("../plugins/relay.terminal/manifest.json"),
-    include_str!("../plugins/relay.calendar/manifest.json"),
 ];
 
 /// The app's version (build/config.yml, by build.rs), which manifests'
@@ -321,7 +320,7 @@ mod tests {
     fn every_builtin_loads_enabled() {
         let reg = registry();
         let plugins = reg.plugins();
-        assert_eq!(plugins.len(), 5);
+        assert_eq!(plugins.len(), 4);
         for p in plugins {
             assert_eq!(p.disabled, None, "{} is off", p.manifest.id);
         }

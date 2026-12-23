@@ -44,4 +44,4 @@ ttf-parser = "0.25.1"
 members = [".", "crates/term-proto", "crates/term-host", "crates/plugin", "crates/devto", "crates/buffer", "crates/plane", "crates/calendar"]
 # `cargo build` and `cargo run` build the host too; the app starts it from
 # next to its own executable.
-default-members = [".", "crates/term-host", "crates/devto", "crates/buffer", "crates/plane", "crates/calendar"]
+default-members = [".", "crates/term-host", "crates/devto", "crates/buffer", "crates/plane"]
