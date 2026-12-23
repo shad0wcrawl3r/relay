@@ -411,8 +411,15 @@ impl Relay {
                             this.watch_plugin(&id, &plugin, cx);
                             live_mut().insert(id.clone(), plugin);
                             this.report_served();
-                            if id == "relay.buffer" {
-                                this.check_buffer_signin(cx);
+                            // What Needs action shows, before their views open.
+                            match id.as_str() {
+                                "relay.buffer" => this.check_buffer_signin(cx),
+                                "relay.devto" => this.refresh_post_list(cx),
+                                "relay.calendar" => this.calendar_load(cx),
+                                _ => {}
+                            }
+                            if crate::plugin_page::plugin_for(this.settings_tab).is_some_and(|m| m.id == id) {
+                                this.load_plugin_page(&id, cx);
                             }
                             this.forward_events(id, events, cx);
                         }

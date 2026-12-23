@@ -461,7 +461,22 @@ impl Relay {
                 )
                 .child(switch);
             list = list.child(Self::row(&m.name, what, detail));
-            if let Some(form) = self.plugin_form(m, cx) {
+            // A plugin with its own tab is set up there, not here.
+            if let Some(p) = m.contributes.settings_page.as_ref().filter(|_| plugins::enabled(&m.id)) {
+                let tab: &'static str = crate::plugin_page::tabs().into_iter().find(|(_, id)| *id == m.id).map_or("Plugins", |(t, _)| t);
+                let id = m.id.clone();
+                list = list.child(
+                    div().pl(px(16.)).child(
+                        crate::posts_view::button(SharedString::from(format!("plugin-open-page-{}", m.id)), &format!("Open {} settings", p.title), false).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.settings_tab = tab;
+                                this.load_plugin_page(&id, cx);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+                );
+            } else if let Some(form) = self.plugin_form(m, cx) {
                 list = list.child(form);
             }
         }

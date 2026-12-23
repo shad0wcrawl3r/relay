@@ -2,13 +2,14 @@
   "id": "relay.webhook",
   "name": "Webhooks",
   "publisher": "Relay",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "min_relay": "0.1.4",
   "exec": "relay-webhook",
   "services": ["WebhookService"],
   "permissions": ["network", "secrets", "logs", "notify"],
   "listens": ["devto:draft", "devto:published", "devto:milestone", "buffer:failed"],
   "contributes": {
+    "settings_page": { "title": "Webhooks" },
     "commands": [
       { "id": "webhook-test", "title": "Webhooks: send a test to each", "call": "WebhookService.Test" }
     ],

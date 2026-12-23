@@ -56,7 +56,14 @@ pub struct Contributions {
     #[serde(default)] pub keybindings: Vec<Keybinding>,
     #[serde(default)] pub settings: Vec<Setting>,
     #[serde(default)] pub views: Vec<View>,
+    /// Its own tab in Settings, drawn from blocks the plugin returns
+    /// (`page.rs`); any plugin may have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub settings_page: Option<SettingsPage>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPage { pub title: String }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -236,6 +243,17 @@ impl Manifest {
         // third-party views restriction
         if !builtin && !self.contributes.views.is_empty() {
             return Err("third-party plugins can't declare views yet".to_string());
+        }
+
+        // A settings tab's name: short, and needs the plugin running.
+        if let Some(p) = &self.contributes.settings_page {
+            let n = p.title.trim().chars().count();
+            if n == 0 || n > 24 || p.title.trim() != p.title {
+                return Err("settings_page.title must be 1-24 characters".to_string());
+            }
+            if self.exec.is_none() {
+                return Err("a settings page needs an exec".to_string());
+            }
         }
 
         // duplicate command ids

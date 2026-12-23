@@ -412,6 +412,8 @@ impl Relay {
         cx.spawn(async move |this, cx| {
             if let Ok(l) = list.await {
                 this.update(cx, |this, cx| {
+                    this.devto_key_missing = Some(l["noKey"] == true);
+                    cx.notify();
                     if let Some(v) = this.posts.as_mut() {
                         v.list = Some(l);
                         cx.notify();

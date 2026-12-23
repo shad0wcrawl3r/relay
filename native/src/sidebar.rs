@@ -223,10 +223,23 @@ impl Relay {
         }
     }
 
-    /// The entries whose service isn't signed in, at the bottom. Attention
-    /// opens Settings → Plane to sign in; Buffer's tab has its own sign-in.
+    /// Needs action: everything that hasn't finished signing in, getting
+    /// permission or being set up, at the bottom. Each entry says what's
+    /// missing and opens where to fix it.
     fn signed_out_section(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let mut items = vec![];
+        let entry = |this: &Self, id: String, icon: &'static str, title: SharedString, what: &'static str, active: bool, open: OnClick, cx: &mut Context<Self>| {
+            let badge = div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(11.))
+                .text_color(rgb(t::WARN))
+                .child(div().size(px(6.)).rounded_full().bg(rgb(t::WARN)))
+                .child(what)
+                .into_any_element();
+            this.nav_item(ElementId::from(SharedString::from(id)), active, Icon::Glyph(icon), title, Some(badge), open, cx).into_any_element()
+        };
         for e in plugins::registry().sidebar() {
             let Some(service) = self.needs_sign_in(&e.view) else { continue };
             let Some(r) = plugins::route_for_view(&e.view) else { continue };
@@ -238,19 +251,42 @@ impl Relay {
             } else {
                 Self::go_to(r.clone())
             };
-            let badge = div().text_size(px(11.)).text_color(rgb(t::TEXT_DIM)).child(service).into_any_element();
-            let id = ElementId::from(SharedString::from(format!("nav-signin-{}", e.id)));
-            items.push(self.nav_item(id, self.route == r, Icon::Glyph(icon::by_name(&e.icon)), e.title.into(), Some(badge), open, cx).into_any_element());
+            let what = if service == "Plane" { "Sign in to Plane" } else { "Sign in" };
+            items.push(entry(self, format!("nav-signin-{}", e.id), icon::by_name(&e.icon), e.title.into(), what, self.route == r, open, cx));
         }
-        // Installed plugins with nothing set up: they open their settings.
-        for (pid, name) in self.plugins_needing_setup() {
-            let badge = div().text_size(px(11.)).text_color(rgb(t::TEXT_DIM)).child("Set up").into_any_element();
-            let id = ElementId::from(SharedString::from(format!("nav-setup-{pid}")));
+        // Dev.to without a key: Posts works locally, but nothing can be sent.
+        if self.devto_key_missing == Some(true) && plugins::enabled("relay.devto") {
             let open: OnClick = Box::new(|this, window, cx| {
-                this.settings_tab = "Plugins";
-                this.go(Route::Settings, window, cx);
+                this.go(Route::Posts, window, cx);
+                this.open_post_dialog(crate::posts_view::Dialog::DevtoKey, window, cx);
             });
-            items.push(self.nav_item(id, false, Icon::Glyph(icon::by_name("plug")), name.into(), Some(badge), open, cx).into_any_element());
+            items.push(entry(self, "nav-need-devto".into(), icon::PEN, "Dev.to".into(), "Add key", false, open, cx));
+        }
+        // Calendar installed but macOS hasn't allowed it yet.
+        if plugins::enabled("relay.calendar") && matches!(self.calendar_access.as_deref(), Some("notAsked" | "denied" | "writeOnly")) {
+            let what = if self.calendar_access.as_deref() == Some("notAsked") { "Allow access" } else { "Access refused" };
+            items.push(entry(self, "nav-need-calendar".into(), icon::CALENDAR, "Calendar".into(), what, false, Self::go_to(Route::Timeline), cx));
+        }
+        // Installed plugins with nothing set up, or that failed to start.
+        let failed: Vec<(String, String)> = self
+            .plugin_host
+            .errors
+            .keys()
+            .filter_map(|id| plugins::catalog().get(id).map(|p| (id.clone(), p.manifest.name.clone())))
+            .collect();
+        let setup = self.plugins_needing_setup().into_iter().filter(|(id, _)| !self.plugin_host.errors.contains_key(id));
+        for (pid, name, what) in setup.map(|(i, n)| (i, n, "Set up")).chain(failed.into_iter().map(|(i, n)| (i, n, "Didn't start"))) {
+            // Its own settings tab when it has one and is running.
+            let tab = crate::plugin_page::tabs().into_iter().find(|(_, id)| *id == pid && what == "Set up").map(|(t, _)| t);
+            let page_id = pid.clone();
+            let open: OnClick = Box::new(move |this, window, cx| {
+                this.settings_tab = tab.unwrap_or("Plugins");
+                this.go(Route::Settings, window, cx);
+                if tab.is_some() {
+                    this.load_plugin_page(&page_id, cx);
+                }
+            });
+            items.push(entry(self, format!("nav-need-{pid}"), icon::PUZZLE, name.into(), what, false, open, cx));
         }
         if items.is_empty() {
             return None;
@@ -271,8 +307,21 @@ impl Relay {
                 .hover(|d| d.bg(rgb(t::NAV_HOVER)))
                 .text_size(px(11.))
                 .text_color(rgb(t::TEXT_DIM))
-                .child(div().flex_1().child("NOT SIGNED IN"))
-                .child(div().px(px(6.)).rounded(px(8.)).bg(rgb(t::SURFACE)).child(n.to_string()))
+                .child(div().flex_1().child("NEEDS ACTION"))
+                // The notifier: a count that gently pulses while anything waits.
+                .child(
+                    div()
+                        .px(px(6.))
+                        .rounded(px(8.))
+                        .bg(rgb(0x3a2a0a))
+                        .text_color(rgb(t::WARN))
+                        .child(n.to_string())
+                        .with_animation(
+                            "needs-action-pulse",
+                            Animation::new(Duration::from_millis(1800)).repeat().with_easing(gpui::pulsating_between(0.55, 1.)),
+                            |d, v| d.opacity(v),
+                        ),
+                )
                 .child(div().child(if self.signin_open { "▾" } else { "▴" }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.signin_open = !this.signin_open;

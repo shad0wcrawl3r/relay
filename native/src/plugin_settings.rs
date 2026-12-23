@@ -117,6 +117,7 @@ impl Relay {
         let Some(state) = self.plugin_state.as_mut() else { return };
         state.settings.entry(id.to_string()).or_default().insert(key.to_string(), value);
         self.push_plugin_settings(id, cx);
+        self.plugin_page_changed(id, cx);
         self.plugin_forms.edit += 1;
         let edit = self.plugin_forms.edit;
         cx.spawn(async move |this, cx| {
@@ -153,6 +154,7 @@ impl Relay {
                 // Settings go out again, so the plugin reads the new secret
                 // (Discord connects once its token is in).
                 this.push_plugin_settings(&id, cx);
+                this.plugin_page_changed(&id, cx);
                 cx.notify();
             })
             .ok();
@@ -175,7 +177,7 @@ impl Relay {
         Some(form)
     }
 
-    fn setting_control(&self, m: &Manifest, s: &Setting, value: Option<&Value>, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn setting_control(&self, m: &Manifest, s: &Setting, value: Option<&Value>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (id, key) = (m.id.clone(), s.key.clone());
         let el_id = |part: &str| SharedString::from(format!("plugin-setting-{}-{}-{part}", m.id, s.key));
         match s.kind {

@@ -301,8 +301,11 @@ impl Relay {
     /// Settings, one section at a time, picked on the left.
     pub(crate) fn settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let tab = self.settings_tab;
+        // The built-in tabs, then plugins' own (plugin_page.rs).
+        let plugin_tabs = crate::plugin_page::tabs();
+        let names: Vec<&'static str> = SETTINGS_TABS.iter().copied().chain(plugin_tabs.iter().map(|(t, _)| *t)).collect();
         let nav = div().w(px(170.)).flex_none().flex().flex_col().gap(px(2.)).pt(px(28.)).px(px(12.)).children(
-            SETTINGS_TABS.iter().map(|&name| {
+            names.into_iter().map(|name| {
                 let active = name == tab;
                 div()
                     .id(SharedString::from(format!("settings-tab-{name}")))
@@ -321,6 +324,9 @@ impl Relay {
                         if name == "Plugins" {
                             this.fetch_index(false, cx);
                         }
+                        if let Some(m) = crate::plugin_page::plugin_for(name) {
+                            this.load_plugin_page(&m.id, cx);
+                        }
                         cx.notify();
                     }))
             }),
@@ -331,7 +337,10 @@ impl Relay {
             "Publishing" => (self.publishing_section(cx), false),
             "AI" => (self.ai_section(cx), false),
             "About" => (self.about_section(cx), false),
-            _ => (self.form_section(tab, cx), false),
+            _ => match crate::plugin_page::plugin_for(tab) {
+                Some(m) => (self.plugin_page(m, cx), false),
+                None => (self.form_section(tab, cx), false),
+            },
         };
         div()
             .id("settings")

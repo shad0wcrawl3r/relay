@@ -24,6 +24,7 @@ mod insights_view;
 mod leak_guard;
 mod palette;
 mod plugin_host;
+mod plugin_page;
 mod plugin_settings;
 mod plugin_view;
 mod plugins;
@@ -164,10 +165,16 @@ pub struct Relay {
     buffer: Option<buffer_view::BufferView>,
     /// Whether Buffer is signed in, from the plugin's cache, before its tab opens.
     buffer_signed_in: Option<bool>,
-    /// The sidebar's bottom group (not signed in, not set up) is open.
+    /// The sidebar's Needs action group is open.
     signin_open: bool,
+    /// Known before their views open, for Needs action: the Dev.to key is
+    /// missing (PostService.List's noKey), and macOS's calendar access.
+    devto_key_missing: Option<bool>,
+    calendar_access: Option<String>,
     /// Sidebar views a plugin change touched, marked until opened.
     changed_views: std::collections::BTreeSet<&'static str>,
+    /// Plugins' own Settings tabs (plugin_page.rs).
+    plugin_pages: plugin_page::Pages,
     timeline: Option<timeline_view::TimelineView>,
 }
 
@@ -278,7 +285,10 @@ impl Relay {
             buffer: None,
             buffer_signed_in: None,
             signin_open: false,
+            devto_key_missing: None,
+            calendar_access: None,
             changed_views: Default::default(),
+            plugin_pages: Default::default(),
             timeline: None,
         };
         relay.go(route, window, cx);

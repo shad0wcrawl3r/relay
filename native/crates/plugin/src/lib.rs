@@ -8,6 +8,7 @@ pub mod gate;
 pub mod index;
 pub mod graph;
 pub mod manifest;
+pub mod page;
 pub mod process;
 pub mod proto;
 pub mod registry;

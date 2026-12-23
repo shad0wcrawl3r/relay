@@ -142,6 +142,8 @@ impl Relay {
         cx.spawn(async move |this, cx| {
             let st = call.await;
             this.update(cx, |this, cx| {
+                this.calendar_access = st.as_ref().ok().filter(|s| s["supported"] == true).map(|s| str_of(s, "access").to_string());
+                cx.notify();
                 let Some(c) = this.timeline.as_mut().map(|v| &mut v.cal) else { return };
                 match st {
                     Ok(st) => {

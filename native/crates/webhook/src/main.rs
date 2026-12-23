@@ -49,7 +49,7 @@ fn main() {
             }
             "Relay.Event" => {
                 let event = args.first().and_then(Value::as_str).unwrap_or("");
-                let Some(t) = [Trigger::Published, Trigger::Draft, Trigger::BufferFailed].into_iter().find(|t| t.event() == event) else {
+                let Some(t) = Trigger::ALL.into_iter().find(|t| t.event() == event) else {
                     return Ok(Value::Null);
                 };
                 let targets: Vec<Hook> = configured(c).into_iter().filter(|h| h.on == t).collect();
@@ -57,6 +57,11 @@ fn main() {
                     send_all(c, targets, t.event(), args.get(1).cloned().unwrap_or(Value::Null), false);
                 }
                 Ok(Value::Null)
+            }
+            "Relay.SettingsPage" => {
+                let s = args.into_iter().next().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+                let set = |k: &str| c.secret_get(k).ok().flatten().is_some_and(|v| !v.trim().is_empty());
+                Ok(relay_webhook::page(&s, set))
             }
             "WebhookService.Test" => {
                 let targets = configured(c);

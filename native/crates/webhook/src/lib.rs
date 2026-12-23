@@ -29,6 +29,8 @@ pub enum Trigger {
 }
 
 impl Trigger {
+    pub const ALL: [Trigger; 4] = [Trigger::Published, Trigger::Draft, Trigger::Milestone, Trigger::BufferFailed];
+
     pub fn from_choice(s: &str) -> Option<Trigger> {
         match s {
             "Article published" => Some(Trigger::Published),
@@ -261,6 +263,68 @@ pub fn deliver(hook: &Hook, body: &str, content_type: &str, sleep: &dyn Fn(Durat
 }
 
 /// A sample event for Test: a published article.
+/// A sample event of each kind, for previews.
+pub fn sample_for(t: Trigger) -> Value {
+    match t {
+        Trigger::Published => sample(),
+        Trigger::Draft => json!({"id": 0, "title": "Relay webhook test", "description": "A draft.", "tags": ["relay"], "series": "", "canonicalUrl": "", "url": ""}),
+        Trigger::Milestone => json!({"id": 0, "title": "Relay webhook test", "url": "https://dev.to/", "views": 1042, "milestone": 1000}),
+        Trigger::BufferFailed => json!({"id": "abc123", "channel": "LinkedIn", "service": "linkedin", "error": "The token expired."}),
+    }
+}
+
+/// What each event's template can use.
+const FIELDS: &str = "Every event: {{ event }}, {{ now }}
+Article published / draft sent: {{ title }}, {{ description }}, {{ tags | join(\", \") }}, {{ series }}, {{ url }}, {{ canonicalUrl }}, {{ id }}
+Views milestone: {{ title }}, {{ url }}, {{ views }}, {{ milestone }}
+Buffer post failed: {{ channel }}, {{ service }}, {{ error }}, {{ id }}
+Filters: | upper, | lower, | truncate(80), | tojson, | urlencode, {% if url %}…{% endif %}";
+
+/// Webhook's own Settings tab (relay_plugin::page): one card per hook with
+/// its fields, its state and a preview of what it would send.
+pub fn page(settings: &Map<String, Value>, secret_set: impl Fn(&str) -> bool) -> Value {
+    let get = |k: String| settings.get(&k).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut blocks = vec![json!({"type": "text", "text": "Send what happens in Relay to Discord, Slack, a chat bot or any URL. Each webhook sends on one event, shaped by a template. Article bodies are never sent, and links stay in your keychain."})];
+    for n in 1..=SLOTS {
+        let on = Trigger::from_choice(&get(format!("hook{n}_on")));
+        let has_url = secret_set(&format!("hook{n}_url"));
+        let (state, tone) = match (on, has_url) {
+            (None, _) => ("Off".to_string(), "dim"),
+            (Some(_), false) => ("Needs a URL".to_string(), "warn"),
+            (Some(t), true) => (format!("On: sends on {}", t.event()), "ok"),
+        };
+        let mut card = vec![
+            json!({"type": "row", "children": [{"type": "heading", "text": format!("Webhook {n}")}, {"type": "note", "text": state, "tone": tone}]}),
+            json!({"type": "field", "key": format!("hook{n}_on")}),
+        ];
+        if on.is_some() {
+            for f in ["url", "format", "template", "header"] {
+                card.push(json!({"type": "field", "key": format!("hook{n}_{f}")}));
+            }
+            let t = on.unwrap_or(Trigger::Published);
+            let hook = Hook {
+                slot: n,
+                on: t,
+                url: "https://example.com".into(),
+                format: Format::from_choice(&get(format!("hook{n}_format"))),
+                template: get(format!("hook{n}_template")),
+                header: String::new(),
+            };
+            let preview = match body(&hook, t.event(), &sample_for(t)) {
+                Ok((b, _)) => serde_json::from_str::<Value>(&b).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or(b),
+                Err(e) => format!("The template doesn't work yet: {e}"),
+            };
+            card.push(json!({"type": "note", "text": "What it would send, for a sample event:"}));
+            card.push(json!({"type": "code", "text": preview}));
+        }
+        blocks.push(json!({"type": "card", "children": card}));
+    }
+    blocks.push(json!({"type": "heading", "text": "Templates"}));
+    blocks.push(json!({"type": "code", "text": FIELDS}));
+    blocks.push(json!({"type": "row", "children": [{"type": "button", "label": "Send a test to every webhook that's on", "call": "WebhookService.Test", "primary": true}]}));
+    json!({"blocks": blocks})
+}
+
 pub fn sample() -> Value {
     json!({"id": 0, "title": "Relay webhook test", "description": "A test from Relay's webhook plugin.", "tags": ["relay", "test"],
            "series": "", "canonicalUrl": "", "url": "https://dev.to/"})
@@ -272,6 +336,23 @@ mod tests {
 
     fn hook(format: Format, template: &str) -> Hook {
         Hook { slot: 1, on: Trigger::Published, url: "https://example.com/h".into(), format, template: template.into(), header: String::new() }
+    }
+
+    #[test]
+    fn the_settings_page_passes_relays_check() {
+        let m = relay_plugin::manifest::Manifest::parse(include_str!("../manifest.json")).unwrap();
+        m.validate(false, "0.1.4").unwrap();
+        let s: Map<String, Value> = serde_json::from_value(json!({
+            "hook1_on": "Article published", "hook1_format": "Discord", "hook1_template": "New: {{ title }}",
+            "hook2_on": "Article passed a views milestone", "hook3_on": "Buffer post failed", "hook3_template": "{{ broken",
+        }))
+        .unwrap();
+        let page = page(&s, |k| k == "hook1_url");
+        let checked = relay_plugin::page::check(&m, &page).unwrap();
+        assert_eq!(checked.blocks.len(), 7);
+        let text = page.to_string();
+        assert!(text.contains("On: sends on devto:published") && text.contains("Needs a URL") && text.contains("New: Relay webhook test"));
+        assert!(text.contains("doesn't work yet"));
     }
 
     #[test]

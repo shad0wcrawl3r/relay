@@ -1,6 +1,6 @@
 [package]
 name = "relay-webhook"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Relay's Webhook plugin: posts what happens in Relay to any URL, through a template."
 
