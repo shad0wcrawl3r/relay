@@ -381,6 +381,9 @@ impl Relay {
                             this.watch_plugin(&id, &plugin, cx);
                             live_mut().insert(id.clone(), plugin);
                             this.report_served();
+                            if id == "relay.buffer" {
+                                this.check_buffer_signin(cx);
+                            }
                             this.forward_events(id, events, cx);
                         }
                         Err(e) => {

@@ -1,6 +1,8 @@
 //! The sidebar, as frontend/src/components/Sidebar.tsx: the plugins'
 //! entries by section (Attention and Timeline, the Plane projects, Write,
-//! Run), then Settings and the sync line.
+//! Run), then the ones whose service isn't signed in, then Settings and the
+//! sync line. Posts stays in Write even without a Dev.to key: it writes
+//! locally.
 //! ⌘\ folds it to an icon rail. Also the notification inbox it opens.
 
 use gpui::{AnyElement, ClickEvent, Context, ElementId, SharedString, Window, div, prelude::*, px, rgb};
@@ -176,6 +178,7 @@ impl Relay {
 
         let write = self.plugin_section(Section::Write, "Write", cx);
         let run = self.plugin_section(Section::Run, "Run", cx);
+        let signed_out = self.signed_out_section(cx);
 
         let settings = self.nav_item(ElementId::from("settings"), *route == Route::Settings, Icon::Glyph(icon::SETTINGS), "Settings".into(), None, Self::go_to(Route::Settings), cx);
         let sync = plane_on.then(|| self.sync_line(cx));
@@ -203,24 +206,52 @@ impl Relay {
             .children(write)
             .children(run)
             .child(div().flex_1())
+            .children(signed_out)
             .child(div().flex().flex_col().gap(px(2.)).child(settings).children(sync))
+    }
+
+    /// The service an entry needs signed in, when it isn't: those entries
+    /// move to the bottom group.
+    fn needs_sign_in(&self, view: &str) -> Option<&'static str> {
+        match view {
+            // Attention lists Plane items: nothing to show without boards.
+            "attention" if !self.plane.snapshot.boards_on() => Some("Plane"),
+            "buffer" if self.buffer_connected() == Some(false) => Some("Buffer"),
+            _ => None,
+        }
+    }
+
+    /// The entries whose service isn't signed in, at the bottom. Attention
+    /// opens Settings → Plane to sign in; Buffer's tab has its own sign-in.
+    fn signed_out_section(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let mut items = vec![];
+        for e in plugins::registry().sidebar() {
+            let Some(service) = self.needs_sign_in(&e.view) else { continue };
+            let Some(r) = plugins::route_for_view(&e.view) else { continue };
+            let open: OnClick = if r == Route::Attention {
+                Box::new(|this, window, cx| {
+                    this.settings_tab = "Plane";
+                    this.go(Route::Settings, window, cx);
+                })
+            } else {
+                Self::go_to(r.clone())
+            };
+            let badge = div().text_size(px(11.)).text_color(rgb(t::TEXT_DIM)).child(service).into_any_element();
+            let id = ElementId::from(SharedString::from(format!("nav-signin-{}", e.id)));
+            items.push(self.nav_item(id, self.route == r, Icon::Glyph(icon::by_name(&e.icon)), e.title.into(), Some(badge), open, cx).into_any_element());
+        }
+        (!items.is_empty()).then(|| div().flex().flex_col().gap(px(2.)).children(self.section("Not signed in")).children(items))
     }
 
     /// The built-in plugins' sidebar entries for one section, in order.
     fn plugin_items(&self, section: Section, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let plane_on = self.plane.snapshot.boards_on();
         let mut out = vec![];
         for e in plugins::registry().sidebar().into_iter().filter(|e| e.section == section) {
+            if self.needs_sign_in(&e.view).is_some() {
+                continue;
+            }
             let Some(r) = plugins::route_for_view(&e.view) else { continue };
-            let badge = if r == Route::Attention {
-                // Attention lists Plane items: nothing to show without boards.
-                if !plane_on {
-                    continue;
-                }
-                self.attention_badge()
-            } else {
-                None
-            };
+            let badge = if r == Route::Attention { self.attention_badge() } else { None };
             let id = ElementId::from(SharedString::from(format!("nav-{}", e.id)));
             let item = self.nav_item(id, self.route == r, Icon::Glyph(icon::by_name(&e.icon)), e.title.into(), badge, Self::go_to(r), cx);
             out.push(item.into_any_element());

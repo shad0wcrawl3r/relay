@@ -170,6 +170,27 @@ pub fn char_count(text: &str) -> usize {
 impl Relay {
     /// Builds the view the first time Buffer opens and loads it; later
     /// opens refresh.
+    /// Asks the Buffer plugin whether a sign-in is stored (its cache; no
+    /// network), for the sidebar.
+    pub(crate) fn check_buffer_signin(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.plane.core.clone() else { return };
+        let call = core.call("BufferService.Cached", vec![]);
+        cx.spawn(async move |this, cx| {
+            let Ok(c) = call.await else { return };
+            this.update(cx, |this, cx| {
+                this.buffer_signed_in = c["connected"].as_bool();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether Buffer is signed in: its tab's answer once it has one.
+    pub(crate) fn buffer_connected(&self) -> Option<bool> {
+        self.buffer.as_ref().and_then(|v| v.connected).or(self.buffer_signed_in)
+    }
+
     pub(crate) fn load_buffer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.is_none() {
             let compose = cx.new(|cx| TextEditor::new("What do you want to share?", cx));
@@ -401,6 +422,10 @@ impl Relay {
             }
             "buffer:changed" => {
                 self.guide_buffer_status(cx);
+                match data["connected"].as_bool() {
+                    Some(c) => self.buffer_signed_in = Some(c),
+                    None => self.check_buffer_signin(cx),
+                }
                 if let Some(v) = self.buffer.as_mut()
                     && data["connected"] == false
                 {

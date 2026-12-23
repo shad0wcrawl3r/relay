@@ -160,6 +160,8 @@ pub struct Relay {
     /// Posts, once opened.
     posts: Option<posts_view::PostsView>,
     buffer: Option<buffer_view::BufferView>,
+    /// Whether Buffer is signed in, from the plugin's cache, before its tab opens.
+    buffer_signed_in: Option<bool>,
     timeline: Option<timeline_view::TimelineView>,
 }
 
@@ -268,6 +270,7 @@ impl Relay {
             plugin_forms: Default::default(),
             posts: None,
             buffer: None,
+            buffer_signed_in: None,
             timeline: None,
         };
         relay.go(route, window, cx);
