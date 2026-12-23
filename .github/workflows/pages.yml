@@ -78,14 +78,19 @@ jobs:
       # served. Relay checks it again (and every download's hash).
       - name: The plugin index
         env:
-          INDEX: https://raw.githubusercontent.com/shad0wcrawl3r/relay-extensions/index
+          # Both files are read from one commit of the index branch: the
+          # branch URL is cached per file, which can pair a new index with
+          # an old signature.
+          INDEX_REPO: https://github.com/shad0wcrawl3r/relay-extensions
           INDEX_KEY: U0x+f1CO5fK2RyHF4xs9RZYzXdE77adKFwH4Wwr5ELZ9QfUtgCStYCrJ
           # minisign 2 (SLH-DSA, post-quantum); Ubuntu's package is older.
           MINISIGN_URL: https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
           MINISIGN_SHA256: a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
         run: |
           mkdir -p site/public/extensions
-          if ! curl -fsSL "$INDEX/index.json" -o site/public/extensions/index.json \
+          SHA=$(git ls-remote "$INDEX_REPO" refs/heads/index | cut -f1)
+          INDEX="https://raw.githubusercontent.com/shad0wcrawl3r/relay-extensions/$SHA"
+          if [ -z "$SHA" ] || ! curl -fsSL "$INDEX/index.json" -o site/public/extensions/index.json \
             || ! curl -fsSL "$INDEX/index.json.minisig" -o site/public/extensions/index.json.minisig; then
             echo "::warning::No plugin index to publish"
             rm -rf site/public/extensions
