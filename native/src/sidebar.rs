@@ -200,7 +200,9 @@ impl Relay {
             .h_full()
             .flex()
             .flex_col()
-            .gap(px(20.))
+            // Groups are spaced by their headings; the rail has none, so its
+            // icons sit evenly.
+            .gap(px(if rail { 2. } else { 20. }))
             .pt(px(12.))
             .pb(px(12.))
             .when(rail, |d| d.items_center().px(px(6.)))
