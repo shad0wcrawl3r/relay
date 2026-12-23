@@ -424,10 +424,12 @@ impl Relay {
         let header = div()
             .flex()
             .items_start()
+            .flex_wrap()
             .gap(px(12.))
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(240.))
                     .flex()
                     .flex_col()
                     .gap(px(4.))

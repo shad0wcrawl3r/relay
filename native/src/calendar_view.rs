@@ -455,13 +455,19 @@ impl Relay {
                 .border_1()
                 .border_color(rgb(t::BORDER))
                 .bg(rgb(t::SURFACE))
-                .child(div().flex_1().text_size(px(13.)).text_color(rgb(t::TEXT_MUTED)).child(text.to_string()))
+                // Narrow windows: the text wraps, and the buttons move under it.
+                .flex_wrap()
+                .min_w_0()
+                .child(div().flex_1().min_w(px(220.)).text_size(px(13.)).text_color(rgb(t::TEXT_MUTED)).child(text.to_string()))
         };
+        let buttons = || div().flex().flex_none().gap(px(8.));
         let err = c.error.clone().map(|e| div().text_size(px(12.)).text_color(rgb(t::DANGER)).child(e));
         let el = match c.access.as_str() {
             "notAsked" => card("Show your Mac's calendars here, and add or change events from Relay. macOS asks you first.").child(
-                button("cal-connect", if c.connecting { "Waiting for macOS…" } else { "Connect Calendar" }, true)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.calendar_connect(cx))),
+                buttons().child(
+                    button("cal-connect", if c.connecting { "Waiting for macOS…" } else { "Connect Calendar" }, true)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.calendar_connect(cx))),
+                ),
             ),
             "granted" if c.picking => div().flex().flex_col().gap(px(4.)).px(px(14.)).py(px(10.)).rounded(px(10.)).border_1().border_color(rgb(t::BORDER)).bg(rgb(t::SURFACE)).children(
                 c.calendars.iter().map(|cal| {
@@ -496,15 +502,17 @@ impl Relay {
                 } else {
                     "Relay can't read your calendars. Allow it in System Settings → Privacy & Security → Calendars, then check again."
                 };
-                card(text)
-                    .when(c.access != "restricted", |d| {
-                        d.child(button("cal-settings", "Open System Settings", false).on_click(|_, _, cx| cx.open_url(PRIVACY_PANE)))
-                    })
-                    .child(button("cal-recheck", "Check again", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.calendar_load(cx))))
+                card(text).child(
+                    buttons()
+                        .when(c.access != "restricted", |d| {
+                            d.child(button("cal-settings", "Open System Settings", false).on_click(|_, _, cx| cx.open_url(PRIVACY_PANE)))
+                        })
+                        .child(button("cal-recheck", "Check again", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.calendar_load(cx)))),
+                )
             }
             _ => return None,
         };
-        Some(div().flex().flex_col().gap(px(6.)).child(el).children(err).into_any_element())
+        Some(div().flex().flex_col().gap(px(6.)).min_w_0().child(el).children(err).into_any_element())
     }
 
     /// The header's calendar buttons, once connected.
