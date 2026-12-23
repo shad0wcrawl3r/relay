@@ -15,8 +15,11 @@ fn draft(id: &str, tags: Value) -> Value {
            "tags": tags, "draft": {"text": "Secret plan text", "aiAssisted": false, "hasAssets": false}, "posts": null})
 }
 
+/// What the fake Buffer plugin was asked: method and arguments, in order.
+type Asked = Arc<Mutex<Vec<(String, Vec<Value>)>>>;
+
 /// A fake Buffer plugin; returns what it was asked, in order.
-fn setup() -> (Arc<FakeRelay>, Arc<PlaneService>, Arc<Mutex<Vec<(String, Vec<Value>)>>>) {
+fn setup() -> (Arc<FakeRelay>, Arc<PlaneService>, Asked) {
     let f = fake();
     workspace(&f);
     let relay = FakeRelay::new(&f.base);
@@ -51,7 +54,7 @@ fn setup() -> (Arc<FakeRelay>, Arc<PlaneService>, Arc<Mutex<Vec<(String, Vec<Val
     (relay, svc, asked)
 }
 
-fn methods(asked: &Arc<Mutex<Vec<(String, Vec<Value>)>>>) -> Vec<String> {
+fn methods(asked: &Asked) -> Vec<String> {
     asked.lock().unwrap().iter().map(|(m, _)| m.clone()).filter(|m| m != "Connected").collect()
 }
 
