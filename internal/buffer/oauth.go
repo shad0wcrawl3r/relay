@@ -98,7 +98,15 @@ func (c *Client) Connect(ctx context.Context, openURL func(string)) error {
 	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
-	defer srv.Close()
+	// Let the callback page reach the browser before the listener goes:
+	// Close would drop the connection mid-reply.
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			srv.Close()
+		}
+	}()
 
 	clientID, secret := c.app()
 	q := url.Values{
