@@ -10,6 +10,7 @@ that heading to the new version.
 ## Unreleased
 
 - Buffer sign-in: the browser always gets Relay's "connected" page; it could see a connection error instead.
+
 ## 0.1.4 — 2026-11-13
 
 - Buffer: Relay signs in with its new Buffer app; the old one was removed. If Buffer was connected, connect it again.
