@@ -164,6 +164,8 @@ pub struct Relay {
     buffer: Option<buffer_view::BufferView>,
     /// Whether Buffer is signed in, from the plugin's cache, before its tab opens.
     buffer_signed_in: Option<bool>,
+    /// The sidebar's bottom group (not signed in, not set up) is open.
+    signin_open: bool,
     timeline: Option<timeline_view::TimelineView>,
 }
 
@@ -273,6 +275,7 @@ impl Relay {
             posts: None,
             buffer: None,
             buffer_signed_in: None,
+            signin_open: false,
             timeline: None,
         };
         relay.go(route, window, cx);

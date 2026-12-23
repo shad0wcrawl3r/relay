@@ -180,9 +180,11 @@ OAuth sign-in.
 **Threat:** a plugin, or another local process, reads Relay's data or the
 user's secrets, or sends private projects to a model.
 
-- Only the native app (`native/`) runs plugins. An installed plugin (in the app
-  dir's `plugins` folder) starts off and runs only after the user turns it on
-  in Settings → Plugins, which lists the permissions it asked for.
+- Only the native app (`native/`) runs plugins. A plugin found in the app
+  dir's `plugins` folder starts off and runs only after the user turns it on
+  in Settings → Plugins, which lists the permissions it asked for. Installing
+  one from the index shows those permissions first; confirming installs it,
+  turns it on and starts it without a restart. Removing it stops it at once.
 - A plugin talks gRPC over Unix sockets, 0600 in a 0700 per-launch folder
   (`<app dir>/run/<pid>`, or the user's temp dir when that path is too long
   for a socket). A per-launch secret, passed on stdin, is checked on every

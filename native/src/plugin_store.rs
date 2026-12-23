@@ -9,8 +9,11 @@
 //!   its sha256 against the index and puts it in the app dir's plugins
 //!   folder. Its hash is recorded with the plugin state (in the vault) and
 //!   checked before each launch.
-//! - Plugins load at launch, so a new one is listed after Relay restarts,
-//!   off until turned on, like any installed plugin.
+//! - An install, update or removal reloads the plugins folder at once: the
+//!   plugin starts (turned on, since the user just agreed to what it may
+//!   use) with no restart. Only one that adds views, sidebar entries or
+//!   shortcuts needs a restart for those (`plugins::needs_restart`), and
+//!   the install card says so first.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -67,7 +70,7 @@ pub struct Store {
     /// The plugin whose permissions are shown before installing.
     pub confirm: Option<String>,
     pub installing: HashSet<String>,
-    /// Installed or removed this launch: takes effect after a restart.
+    /// Installed this launch with parts that only show after a restart.
     pub restart: bool,
 }
 
@@ -138,6 +141,8 @@ impl Relay {
         }
         cx.notify();
         let platform = index::platform();
+        let needs_restart = plugins::needs_restart(&entry.manifest);
+        let entry_name = entry.manifest.name.clone();
         let task = cx.background_executor().spawn(async move {
             let d = index::check(&entry, plugins::RELAY_VERSION, &platform)?;
             let bytes = get(&d.url, index::MAX_DOWNLOAD).map_err(|e| format!("Couldn't download {}: {e}", entry.manifest.name))?;
@@ -150,11 +155,19 @@ impl Relay {
                 this.store.installing.remove(&id);
                 match res {
                     Ok(record) => {
+                        let update = this.plugin_state.as_ref().is_some_and(|s| s.installed.contains_key(&id));
                         if let Some(state) = this.plugin_state.as_mut() {
                             state.installed.insert(id.clone(), record);
+                            // The user just agreed to what it may use.
+                            state.on.insert(id.clone());
                         }
                         this.save_plugin_state(cx);
-                        this.store.restart = true;
+                        if needs_restart {
+                            this.store.restart = true;
+                        }
+                        let name = entry_name.clone();
+                        this.toast(if update { format!("{name} updated.") } else { format!("{name} installed and on.") }, false, false, cx);
+                        this.reload_plugins(update.then(|| id.clone()), cx);
                     }
                     Err(e) => this.toast(e, true, true, cx),
                 }
@@ -178,7 +191,7 @@ impl Relay {
         if let Err(e) = index::uninstall(id, &dir.join("plugins")) {
             self.toast(format!("Couldn't remove the plugin: {e}"), true, true, cx);
         }
-        self.store.restart = true;
+        self.reload_plugins(None, cx);
         cx.notify();
     }
 
@@ -194,7 +207,7 @@ impl Relay {
             "Plugins reviewed for Relay's index. Each version is checked against the index's signature and its file's hash before it's installed, and again before it runs.".into(),
         ));
         if self.store.restart {
-            out = out.child(div().text_size(px(12.)).text_color(rgb(t::WARN)).child("Restart Relay to load the plugins you installed or removed. New ones start off."));
+            out = out.child(div().text_size(px(12.)).text_color(rgb(t::WARN)).child("Restart Relay to show everything a plugin you installed adds (its views, sidebar entries or shortcuts)."));
         }
         if let Some(e) = &self.store.error {
             out = out.child(
@@ -258,7 +271,16 @@ impl Relay {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(div().flex_1().flex().flex_col().child(div().text_color(rgb(t::TEXT_STRONG)).child(m.name.clone())).child(dim(what)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_color(rgb(t::TEXT_STRONG)).child(m.name.clone()))
+                            .child(dim(what))
+                            .when(!e.source.is_empty(), |d| d.child(source_link(&format!("index-src-{id}"), &e.source))),
+                    )
                     .child(action),
             );
             if self.store.confirm.as_deref() == Some(id.as_str()) {
@@ -282,8 +304,13 @@ impl Relay {
                         .bg(rgb(t::SURFACE))
                         .child(div().text_color(rgb(t::TEXT_STRONG)).child(format!("{} by {} may:", m.name, m.publisher)))
                         .child(list)
+                        .child(if plugins::needs_restart(m) {
+                            div().text_size(px(12.)).text_color(rgb(t::WARN)).child("Needs a restart: it adds views, sidebar entries or shortcuts, which Relay reads at launch. The rest starts right away.")
+                        } else {
+                            dim("Starts right away, no restart needed.".into())
+                        })
                         .when(e.closed_source, |d| d.child(dim("Its source isn't published; only its reviewed build is.".into())))
-                        .when(!e.source.is_empty(), |d| d.child(dim(format!("Source: {}", e.source))))
+                        .when(!e.source.is_empty(), |d| d.child(source_link("index-source", &e.source)))
                         .child(
                             div()
                                 .flex()
@@ -301,6 +328,32 @@ impl Relay {
         }
         out
     }
+}
+
+/// A plugin's source address: a link when it's https, plain text otherwise.
+fn source_link(id: &str, url: &str) -> gpui::AnyElement {
+    let shown = url.trim_start_matches("https://").to_string();
+    if !url.starts_with("https://") {
+        return div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(format!("Source: {url}")).into_any_element();
+    }
+    let url = url.to_string();
+    div()
+        .flex()
+        .gap(px(4.))
+        .text_size(px(12.))
+        .child(div().text_color(rgb(t::TEXT_DIM)).child("Source:"))
+        .child(
+            div()
+                .id(SharedString::from(id.to_string()))
+                .min_w_0()
+                .truncate()
+                .cursor_pointer()
+                .text_color(rgb(0x93c5fd))
+                .hover(|d| d.underline())
+                .child(format!("{shown} ↗"))
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

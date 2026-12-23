@@ -29,6 +29,29 @@ pub struct Forms {
 }
 
 impl Relay {
+    /// Installed plugins that are on but have nothing set up yet: they have
+    /// text or secret settings and none is filled in (Discord before its
+    /// token, Webhook before a URL). They wait in the sidebar's bottom group.
+    pub(crate) fn plugins_needing_setup(&self) -> Vec<(String, String)> {
+        let Some(state) = &self.plugin_state else { return vec![] };
+        plugins::catalog()
+            .plugins()
+            .iter()
+            .filter(|p| !p.builtin && plugins::enabled(&p.manifest.id))
+            .filter(|p| {
+                let m = &p.manifest;
+                let fields: Vec<&Setting> = m.contributes.settings.iter().filter(|s| matches!(s.kind, SettingKind::String | SettingKind::Secret)).collect();
+                let values = state.settings_for(m);
+                !fields.is_empty()
+                    && fields.iter().all(|s| match s.kind {
+                        SettingKind::Secret => !self.plugin_forms.secrets_set.contains(&(m.id.clone(), s.key.clone())),
+                        _ => values.get(&s.key).and_then(Value::as_str).is_none_or(|v| v.trim().is_empty()),
+                    })
+            })
+            .map(|p| (p.manifest.id.clone(), p.manifest.name.clone()))
+            .collect()
+    }
+
     /// Makes the text fields of plugins' forms; once the saved state is in.
     pub(crate) fn ensure_plugin_forms(&mut self, cx: &mut Context<Self>) {
         let Some(state) = &self.plugin_state else { return };
@@ -120,13 +143,16 @@ impl Relay {
             this.update(cx, |this, cx| {
                 match r {
                     Ok(_) if clear => {
-                        this.plugin_forms.secrets_set.remove(&(id, key));
+                        this.plugin_forms.secrets_set.remove(&(id.clone(), key));
                     }
                     Ok(_) => {
-                        this.plugin_forms.secrets_set.insert((id, key));
+                        this.plugin_forms.secrets_set.insert((id.clone(), key));
                     }
                     Err(e) => this.toast(format!("Couldn't save the secret: {e:#}"), true, true, cx),
                 }
+                // Settings go out again, so the plugin reads the new secret
+                // (Discord connects once its token is in).
+                this.push_plugin_settings(&id, cx);
                 cx.notify();
             })
             .ok();

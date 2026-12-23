@@ -100,8 +100,13 @@ pub struct Ship {
     pub channels: Option<Vec<Value>>,
     /// "", "post" or "social".
     pub drafting: &'static str,
+    /// Which draft request is current; Cancel moves on, so a late reply
+    /// is dropped.
+    pub draft_run: u64,
     pub error: Option<String>,
 }
+
+static DRAFT_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Relay {
     /// Opens Ship from the Posts page, or from Attention with its items.
@@ -128,6 +133,7 @@ impl Relay {
             ai: None,
             channels: None,
             drafting: "",
+            draft_run: 0,
             error: None,
         });
         self.open_post_dialog(Dialog::Ship, window, cx);
@@ -295,6 +301,8 @@ impl Relay {
             return;
         }
         s.drafting = if social { "social" } else { "post" };
+        let run = DRAFT_RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        s.draft_run = run;
         s.error = None;
         cx.notify();
         let call = if social {
@@ -307,6 +315,22 @@ impl Relay {
             let res = call.await;
             cx.update_window(handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
+                    // Cancelled (or Ship closed) while the model was writing:
+                    // drop the reply, and the article if one was made.
+                    if this.posts.as_ref().and_then(|v| v.ship.as_ref()).is_none_or(|s| s.draft_run != run) {
+                        if let (false, Ok(out), Some(core)) = (social, &res, this.plane.core.clone()) {
+                            let id = str_of(out, "id").to_string();
+                            if !id.is_empty() {
+                                let del = core.call("PostService.Delete", vec![json!(id)]);
+                                cx.spawn(async move |this, cx| {
+                                    let _ = del.await;
+                                    this.update(cx, |this, cx| this.refresh_post_list(cx)).ok();
+                                })
+                                .detach();
+                            }
+                        }
+                        return;
+                    }
                     match res {
                         Ok(out) => {
                             if let Some(v) = this.posts.as_mut() {
@@ -504,11 +528,8 @@ impl Relay {
             .items_center()
             .gap(px(8.))
             .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(footer_note))
-            .child(button("ship-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                if this.posts.as_ref().and_then(|v| v.ship.as_ref()).is_some_and(|s| s.drafting.is_empty()) {
-                    this.close_post_dialog(window, cx);
-                }
-            })))
+            // Works while drafting too: the reply is dropped when it comes.
+            .child(button("ship-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_post_dialog(window, cx))))
             .when(s.channels.is_some(), |d| {
                 d.child(
                     button("ship-social", if s.drafting == "social" { "Drafting…" } else { "Buffer post" }, false)

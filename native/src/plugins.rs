@@ -4,8 +4,10 @@
 //! and the flow editor's layout are saved through PrefsService.GetPlugins /
 //! SetPlugins (vault-encrypted by relay-core).
 //!
-//! An installed plugin starts off: it runs only once the user turns it on
-//! in Settings → Plugins, which lists what it may use.
+//! A plugin found in the plugins folder starts off: it runs only once the
+//! user turns it on in Settings → Plugins, which lists what it may use. One
+//! installed from the index is turned on by the install itself, after the
+//! user agreed to what it may use (plugin_store.rs).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -136,30 +138,38 @@ fn base() -> &'static Registry {
     })
 }
 
-static CATALOG: OnceLock<Registry> = OnceLock::new();
+static CATALOG: RwLock<Option<&'static Registry>> = RwLock::new(None);
 
-/// The built-ins plus what's installed, before any choice. Fixed once
-/// `load_installed` has run, so manifests can be borrowed for the app's
-/// lifetime.
+/// The built-ins plus what's installed, before any choice. Each load
+/// replaces it with a new one that's never freed (a few KB per install), so
+/// manifests can still be borrowed for the app's lifetime.
 pub fn catalog() -> &'static Registry {
-    CATALOG.get().unwrap_or_else(|| base())
+    CATALOG.read().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(base)
 }
 
 /// Loads the plugins installed in `dir` (one folder each, with its
-/// manifest.json). Runs once, at launch; returns what couldn't load.
+/// manifest.json): at launch, and again after an install or a removal, so
+/// no restart is needed. Returns what couldn't load.
 pub fn load_installed(dir: &Path) -> Vec<String> {
     let mut reg = base().clone();
     let errors = reg.load_dir(dir, RELAY_VERSION);
-    if CATALOG.set(reg).is_ok() {
-        // Installed plugins are off until `apply` says otherwise.
-        let mut live = live().write().unwrap_or_else(|e| e.into_inner());
-        let mut choices = live.choices().clone();
-        choices.off.extend(catalog().plugins().iter().filter(|p| !p.builtin).map(|p| p.manifest.id.clone()));
-        *live = catalog().clone();
-        live.set_choices(choices);
-        live.resolve();
-    }
+    let reg: &'static Registry = Box::leak(Box::new(reg));
+    *CATALOG.write().unwrap_or_else(|e| e.into_inner()) = Some(reg);
+    // Installed plugins are off until `apply` says otherwise.
+    let mut live = live().write().unwrap_or_else(|e| e.into_inner());
+    let mut choices = live.choices().clone();
+    choices.off.extend(reg.plugins().iter().filter(|p| !p.builtin).map(|p| p.manifest.id.clone()));
+    *live = reg.clone();
+    live.set_choices(choices);
+    live.resolve();
     errors
+}
+
+/// Whether a plugin's manifest adds what Relay only reads at launch (views,
+/// sidebar entries, keyboard shortcuts), so it takes a restart to show.
+pub fn needs_restart(m: &Manifest) -> bool {
+    let c = &m.contributes;
+    !c.views.is_empty() || !c.sidebar.is_empty() || !c.keybindings.is_empty()
 }
 
 fn live() -> &'static RwLock<Registry> {
@@ -246,6 +256,44 @@ pub fn check_core_call(method: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installs_and_removals_reload_without_a_restart() {
+        let dir = std::env::temp_dir().join(format!("relay-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let one = dir.join("x.reload");
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::write(
+            one.join("manifest.json"),
+            r#"{"id":"x.reload","name":"Reload","publisher":"X","version":"0.1.0","min_relay":"0.0.0","exec":"x","permissions":[]}"#,
+        )
+        .unwrap();
+        assert!(super::load_installed(&dir).is_empty());
+        assert!(super::catalog().get("x.reload").is_some());
+        // Off until the user's choices say otherwise.
+        assert!(!super::enabled("x.reload"));
+        let mut state = super::State::default();
+        state.on.insert("x.reload".into());
+        super::apply(&state);
+        assert!(super::enabled("x.reload"));
+        std::fs::remove_dir_all(&one).unwrap();
+        super::load_installed(&dir);
+        assert!(super::catalog().get("x.reload").is_none() && !super::enabled("x.reload"));
+        // The built-ins are still there.
+        assert!(super::catalog().get("relay.devto").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_launch_time_parts_need_a_restart() {
+        let m = |c: &str| relay_plugin::manifest::Manifest::parse(&format!(
+            r#"{{"id":"x.r","name":"R","publisher":"X","version":"0.1.0","min_relay":"0.0.0","exec":"x","contributes":{c}}}"#
+        ));
+        let plain = m(r#"{"settings":[{"key":"k","title":"K","kind":"string"}],"commands":[{"id":"c","title":"C","call":"S.M"}]}"#);
+        assert!(!super::needs_restart(&plain.unwrap()));
+        let keys = m(r#"{"keybindings":[{"command":"c","keys":"cmd-shift-y"}],"commands":[{"id":"c","title":"C","call":"S.M"}]}"#);
+        assert!(super::needs_restart(&keys.unwrap()));
+    }
+
 
     #[test]
     fn the_version_is_relays() {

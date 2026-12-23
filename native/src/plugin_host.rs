@@ -303,6 +303,36 @@ impl Relay {
         .detach();
     }
 
+    /// Reads the plugins folder again after an install, update or removal,
+    /// and starts or stops what changed: no restart needed. `restart` is a
+    /// plugin to stop first, so an updated one runs its new file.
+    pub(crate) fn reload_plugins(&mut self, restart: Option<String>, cx: &mut Context<Self>) {
+        let Some(dir) = self.plugin_host.app_dir.clone() else { return };
+        let load = cx.background_executor().spawn(async move { plugins::load_installed(&dir.join("plugins")) });
+        cx.spawn(async move |this, cx| {
+            let errors = load.await;
+            this.update(cx, |this, cx| {
+                for e in errors {
+                    this.toast(format!("A plugin didn't load: {e}"), true, true, cx);
+                }
+                if let Some(id) = &restart {
+                    this.plugin_host.errors.remove(id);
+                    if live_mut().remove(id).is_some() {
+                        this.report_served();
+                    }
+                }
+                if let Some(state) = &this.plugin_state {
+                    plugins::apply(state);
+                }
+                this.ensure_plugin_forms(cx);
+                this.sync_plugins(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Starts the plugins that are on and stops the ones that aren't.
     pub(crate) fn sync_plugins(&mut self, cx: &mut Context<Self>) {
         let (Some(state), Some(core), Some(dir)) = (&self.plugin_state, self.plane.core.clone(), self.plugin_host.app_dir.clone())

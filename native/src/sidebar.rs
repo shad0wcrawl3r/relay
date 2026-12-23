@@ -5,7 +5,9 @@
 //! locally.
 //! ⌘\ folds it to an icon rail. Also the notification inbox it opens.
 
-use gpui::{AnyElement, ClickEvent, Context, ElementId, SharedString, Window, div, prelude::*, px, rgb};
+use std::time::Duration;
+
+use gpui::{Animation, AnimationExt, AnyElement, ClickEvent, Context, ElementId, SharedString, Window, div, ease_out_quint, prelude::*, px, rgb};
 
 use crate::theme::{self as t, icon};
 use relay_plugin::manifest::Section;
@@ -240,7 +242,56 @@ impl Relay {
             let id = ElementId::from(SharedString::from(format!("nav-signin-{}", e.id)));
             items.push(self.nav_item(id, self.route == r, Icon::Glyph(icon::by_name(&e.icon)), e.title.into(), Some(badge), open, cx).into_any_element());
         }
-        (!items.is_empty()).then(|| div().flex().flex_col().gap(px(2.)).children(self.section("Not signed in")).children(items))
+        // Installed plugins with nothing set up: they open their settings.
+        for (pid, name) in self.plugins_needing_setup() {
+            let badge = div().text_size(px(11.)).text_color(rgb(t::TEXT_DIM)).child("Set up").into_any_element();
+            let id = ElementId::from(SharedString::from(format!("nav-setup-{pid}")));
+            let open: OnClick = Box::new(|this, window, cx| {
+                this.settings_tab = "Plugins";
+                this.go(Route::Settings, window, cx);
+            });
+            items.push(self.nav_item(id, false, Icon::Glyph(icon::by_name("plug")), name.into(), Some(badge), open, cx).into_any_element());
+        }
+        if items.is_empty() {
+            return None;
+        }
+        let n = items.len();
+        let open = self.signin_open || self.rail;
+        // A header that opens the group upwards, like an accordion.
+        let header = (!self.rail).then(|| {
+            div()
+                .id("nav-signin-toggle")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(t::R_BUTTON))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(t::NAV_HOVER)))
+                .text_size(px(11.))
+                .text_color(rgb(t::TEXT_DIM))
+                .child(div().flex_1().child("NOT SIGNED IN"))
+                .child(div().px(px(6.)).rounded(px(8.)).bg(rgb(t::SURFACE)).child(n.to_string()))
+                .child(div().child(if self.signin_open { "▾" } else { "▴" }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.signin_open = !this.signin_open;
+                    cx.notify();
+                }))
+        });
+        let body = open.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(items)
+                .with_animation(
+                    SharedString::from(format!("signin-open-{n}")),
+                    Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                    |d, v| d.opacity(v).mt(px(12. * (1. - v))),
+                )
+        });
+        Some(div().flex().flex_col().gap(px(2.)).children(body).children(header))
     }
 
     /// The built-in plugins' sidebar entries for one section, in order.
