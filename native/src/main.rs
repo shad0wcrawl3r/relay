@@ -21,6 +21,7 @@ mod guide_plane;
 mod guide_view;
 mod html;
 mod insights_view;
+mod leak_guard;
 mod palette;
 mod plugin_host;
 mod plugin_settings;

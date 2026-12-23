@@ -216,7 +216,7 @@ impl Relay {
     }
 
     /// The texts to send: the post, then the follow-ups when they're on.
-    fn promote_texts(&self, cx: &Context<Self>) -> Vec<String> {
+    pub(crate) fn promote_texts(&self, cx: &Context<Self>) -> Vec<String> {
         let Some(v) = self.posts.as_ref() else { return vec![] };
         let mut texts = vec![v.promo_text.read(cx).text().trim().to_string()];
         if v.promote.as_ref().is_some_and(|p| p.follow_ups && p.timing != "draft") {
@@ -273,8 +273,11 @@ impl Relay {
     }
 
     /// Sends the reviewed promotion to Buffer.
-    fn promote_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn promote_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.plane.core.clone() else { return };
+        if self.posts.as_ref().and_then(|v| v.promote.as_ref()).is_some_and(|p| p.sending) || !self.leak_cleared(crate::leak_guard::Pending::Promote, window, cx) {
+            return;
+        }
         let due = match self.promote_due(cx) {
             Ok(d) => d,
             Err(e) => {

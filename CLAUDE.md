@@ -109,6 +109,10 @@ terminal (Go-owned background sessions, in-app splits, Warp-style blocks).
   the relay-extensions index, its manifest is `crates/calendar/manifest.json`) shows the Mac's calendars on the
   Timeline and saves the events the user adds, edits or deletes there (`calendar_view.rs`). Relay keeps no copy (only hidden calendar IDs);
   never log event text. macOS asks for access only when the user clicks Connect Calendar.
+- Webhook, Discord and Leak check (`native/crates/{webhook,discord,leakcheck}`) are installed from the index, like Calendar.
+  Dev.to emits `devto:draft` / `devto:published` (`crates/devto/src/events.rs`) with metadata and links only, never the body; keep it so.
+  Discord answers only listed user IDs, ephemerally, can't send/publish/promote, and lists Plane items only via `plane-items`.
+  Leak check has no permissions; Relay scans for lockable project mentions itself (`leak_guard.rs`). Never log hook URLs, tokens or scanned text.
 - Posts are local markdown files in the OS app-storage dir.
 - Never commit `config.toml` or log secrets.
 - Logs go through `internal/logs`: per-subsystem levels, in memory only. Never log locked project data, prompts, article text or terminal output.

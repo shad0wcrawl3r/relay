@@ -1,0 +1,10 @@
+{
+  "id": "relay.leakcheck",
+  "name": "Leak check",
+  "publisher": "Relay",
+  "version": "0.1.0",
+  "min_relay": "0.1.4",
+  "exec": "relay-leakcheck",
+  "services": ["LeakCheckService"],
+  "permissions": []
+}

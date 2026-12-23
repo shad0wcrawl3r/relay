@@ -35,6 +35,18 @@ const FLOWS: { what: string; where: string }[] = [
     where: "Native app on macOS only, once macOS asks you. Relay reads the events for the days the Timeline shows from your Mac's calendars, and changes only the events you add, edit or delete there. It keeps no copy, and event text is never logged.",
   },
   {
+    what: "Webhooks",
+    where: "Native app, when you set them up. Only the events you pick: an article's title, description, tags and public link (never its body), or a failed Buffer post's channel and error. Hook URLs stay in the keychain, and they must be https unless they're on your own network.",
+  },
+  {
+    what: "Discord",
+    where: "Native app, when you connect your own Discord app. It answers only the Discord users you list, privately: post titles, states and views, and Plane items from projects that can't be locked. It can start a draft but can't send or publish. Optionally it posts published articles' links to one channel.",
+  },
+  {
+    what: "Leak check",
+    where: "Native app, when it's on. It runs on this machine with no network access, checks what's about to go to Dev.to or Buffer, and keeps nothing.",
+  },
+  {
     what: "AI providers",
     where: "Only what you ask them to draft. Content from private projects only goes to a provider you marked private, or Ollama and LM Studio on their default ports.",
   },

@@ -265,6 +265,41 @@ user's secrets, or sends private projects to a model.
   refused. Relay keeps no copy of events: only the IDs of calendars the user
   hid, vault-encrypted. Event titles, locations and notes are never logged;
   the plugin logs that an event was saved or removed, nothing more.
+- **The Webhook plugin** (`native/crates/webhook`, `relay.webhook`, installed
+  from the index) sends up to three webhooks when Relay emits an event the
+  user picked: an article published, a draft sent to Dev.to, or a failed
+  Buffer post. Dev.to's events carry the article's ID, title, description,
+  tags, series, canonical and public links, never the body; Buffer's carry
+  IDs, the channel and the error, never post text. Each hook's body comes
+  from the user's template (minijinja, a fuel limit and 64 KiB cap, no file
+  or include access) in a Discord, Slack, JSON, plain text or form shape.
+  URLs and extra headers are secrets in the keychain. A URL must be https,
+  or http only to this machine or a private network address; redirects
+  aren't followed, so a hook can't be bounced elsewhere. Discord bodies set
+  `allowed_mentions` to none, so a title can't ping anyone. Logs and notices
+  name the hook's slot and the HTTP status, never the URL or the body.
+- **The Discord plugin** (`native/crates/discord`, `relay.discord`, installed
+  from the index) connects to Discord's Gateway as the user's own Discord
+  app (bot token in the keychain, no intents) and registers `/relay`. It
+  answers only the Discord user IDs the user listed; anyone else is told so,
+  with no data. Every answer is ephemeral (only the asker sees it). It can
+  list posts (titles, state, view counts, public links), start a local draft
+  from a title, and list Plane items through the `plane-items` capability,
+  which never includes private or lockable projects or modules, unlocked or
+  not. It can't send, publish or promote anything: those stay confirmed
+  actions in Relay. Optionally it posts published articles (title,
+  description, tags, public link) to one channel the user picked. Logs name
+  the subcommand only, never what was typed or answered, and never the token.
+- **The Leak check plugin** (`native/crates/leakcheck`, `relay.leakcheck`,
+  installed from the index) has no permissions: no network, vault, secrets
+  or logs. When it's on, Relay hands it the text about to go out (a Dev.to
+  send or publish, a Buffer promotion) and it returns what looks like keys,
+  tokens, passwords, private addresses, internal host names or email
+  addresses, each with a masked excerpt. Relay adds mentions of lockable
+  Plane projects (their item keys and names) itself, so project names never
+  reach the plugin. Findings show in a dialog; the user goes back or sends
+  anyway. If the check can't run, the dialog says so rather than sending
+  silently. Nothing is kept or logged.
 - Plugins' log lines go to the in-memory logs under the `plugins` subsystem;
   their notifications become toasts.
 - **Known gap:** a plugin runs as the user, so an enabled plugin can do what

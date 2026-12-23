@@ -63,6 +63,8 @@ pub enum Dialog {
     Ship,
     /// No Dev.to key yet: paste one.
     DevtoKey,
+    /// The Leak check found something (leak_guard.rs).
+    Leaks,
 }
 
 pub struct OpenPost {
@@ -113,6 +115,11 @@ pub struct PostsView {
     /// A post was asked for (from an item's linked posts), so the first
     /// list doesn't open the newest one over it.
     pub asked: bool,
+    /// The Leak check: what it found, whether it's scanning, and the
+    /// action it just cleared (leak_guard.rs).
+    pub leaks: Option<crate::leak_guard::LeakReview>,
+    pub leak_scanning: bool,
+    pub leak_pass: Option<crate::leak_guard::Pending>,
     _subs: Vec<Subscription>,
 }
 
@@ -360,6 +367,9 @@ impl Relay {
             devto_key,
             key_error: None,
             asked: false,
+            leaks: None,
+            leak_scanning: false,
+            leak_pass: None,
             _subs: subs,
         });
         let Some(core) = self.plane.core.clone() else { return };
@@ -625,11 +635,14 @@ impl Relay {
     /// Sends the post as an unpublished draft (or updates the draft or the
     /// live article). Edits on Dev.to since the last send hold it, unless
     /// `overwrite`.
-    fn send_post(&mut self, overwrite: bool, cx: &mut Context<Self>) {
+    pub(crate) fn send_post(&mut self, overwrite: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.plane.core.clone() else { return };
         let Some(p) = self.edited_post(cx) else { return };
         if str_of(&p, "title").is_empty() {
             self.toast("Add a title first", true, false, cx);
+            return;
+        }
+        if self.posts.as_ref().is_some_and(|v| v.busy) || !self.leak_cleared(crate::leak_guard::Pending::Send { overwrite }, window, cx) {
             return;
         }
         let Some(v) = self.posts.as_mut() else { return };
@@ -700,8 +713,11 @@ impl Relay {
     }
 
     /// Publishes the draft on Dev.to, after the user confirmed.
-    fn publish_post(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn publish_post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.plane.core.clone() else { return };
+        if self.posts.as_ref().is_some_and(|v| v.busy) || !self.leak_cleared(crate::leak_guard::Pending::Publish, window, cx) {
+            return;
+        }
         let Some(v) = self.posts.as_mut() else { return };
         let Some(id) = v.open.as_ref().map(|o| str_of(&o.post, "id").to_string()) else { return };
         if v.busy {
@@ -1300,7 +1316,7 @@ impl Relay {
                     })))
                     .child(
                         button("send-post", if busy { "Sending…" } else if published { "Update article" } else { "Update draft" }, false)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_post(false, cx))),
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.send_post(false, window, cx))),
                     )
                     .when(published, |d| {
                         d.child(button("post-insights", "Insights", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1327,7 +1343,7 @@ impl Relay {
                     .child(div().text_color(rgb(t::TEXT_DIM)).child("Creates an unpublished draft"))
                     .child(
                         button("send-post", if busy { "Sending…" } else { "Send to Dev.to" }, true)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_post(false, cx))),
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.send_post(false, window, cx))),
                     );
             }
         }
@@ -1399,6 +1415,7 @@ impl Relay {
             Dialog::Insights => return self.insights_dialog(cx),
             Dialog::Promotions => return self.promotions_dialog(cx),
             Dialog::Ship => return self.ship_dialog(cx),
+            Dialog::Leaks => return self.leak_dialog(cx),
             Dialog::DevtoKey => {
                 let ready = !v.devto_key.read(cx).text().trim().is_empty() && !v.busy;
                 return Some(self.dialog_frame(
@@ -1447,7 +1464,7 @@ impl Relay {
                     .child(button("publish-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_post_dialog(window, cx))))
                     .child(
                         button("publish-confirm", if v.busy { "Publishing…" } else { "Publish" }, true)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.publish_post(cx))),
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.publish_post(window, cx))),
                     ),
             ),
             Dialog::Delete => (
@@ -1470,7 +1487,7 @@ impl Relay {
                     div()
                         .child(button("drift-cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_post_dialog(window, cx))))
                         .child(button("drift-pull", "Take Dev.to's version", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.pull_post(window, cx))))
-                        .child(button("drift-overwrite", "Replace with Relay's", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_post(true, cx)))),
+                        .child(button("drift-overwrite", "Replace with Relay's", true).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.send_post(true, window, cx)))),
                 )
             }
             Dialog::Image => {
