@@ -1,0 +1,27 @@
+{
+  "id": "relay.discord",
+  "name": "Discord",
+  "publisher": "Relay",
+  "version": "0.1.0",
+  "min_relay": "0.1.4",
+  "exec": "relay-discord",
+  "services": ["DiscordService"],
+  "permissions": ["network", "secrets", "logs", "notify"],
+  "requires": [
+    { "capability": "articles", "optional": true },
+    { "capability": "plane-items", "optional": true }
+  ],
+  "listens": ["devto:published"],
+  "contributes": {
+    "commands": [
+      { "id": "discord-status", "title": "Discord: connection status", "call": "DiscordService.Status" }
+    ],
+    "settings": [
+      { "key": "app_id", "title": "Application ID", "kind": "string", "help": "From the Discord Developer Portal → your app → General Information." },
+      { "key": "bot_token", "title": "Bot token", "kind": "secret", "help": "Developer Portal → Bot → Reset Token. Kept in your keychain." },
+      { "key": "owners", "title": "Who may use /relay", "kind": "string", "help": "Discord user IDs, separated by commas (Settings → Advanced → Developer Mode, then right-click your name → Copy User ID). Nobody else gets an answer." },
+      { "key": "announce_channel", "title": "Announce in channel", "kind": "string", "help": "Optional: a channel ID where published articles are posted, with a link." },
+      { "key": "announce_on", "title": "Announce", "kind": "choice", "choices": ["Off", "Articles when published"], "default": "Off" }
+    ]
+  }
+}
