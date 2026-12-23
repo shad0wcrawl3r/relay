@@ -1,0 +1,23 @@
+[package]
+name = "relay-calendar"
+version = "0.1.0"
+edition = "2024"
+description = "Relay's Calendar plugin: the Mac's calendars (EventKit) on the Timeline, both ways."
+
+[[bin]]
+name = "relay-calendar"
+path = "src/main.rs"
+
+[dependencies]
+relay-plugin = { path = "../plugin" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jiff = { version = "0.2", features = ["serde"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDate", "NSString", "NSError", "NSPredicate", "NSObject", "NSTimeZone", "NSURL"] }
+objc2-event-kit = { version = "0.3", features = ["EKEventStore", "EKEvent", "EKCalendar", "EKCalendarItem", "EKObject", "EKSource", "EKTypes", "EKStructuredLocation", "block2", "objc2-app-kit"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSColor", "NSColorSpace", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes"] }

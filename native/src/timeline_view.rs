@@ -1,5 +1,6 @@
-//! Timeline: what Buffer will post, what's been published on Dev.to and
-//! what's due in Plane, by day (frontend/src/views/timeline/Timeline.tsx).
+//! Timeline: what Buffer will post, what's been published on Dev.to, what's
+//! due in Plane and the Mac's calendar events (calendar_view.rs), by day
+//! (frontend/src/views/timeline/Timeline.tsx).
 //! Each source is optional: it shows whatever is connected. Daily is one
 //! day in full; Weekly adds the week's days above it.
 //!
@@ -43,6 +44,9 @@ pub struct TimelineView {
     pub error: Option<String>,
     /// Bumped per load, so only the last step's reply counts.
     load_gen: u64,
+    /// The Mac's calendars (calendar_view.rs).
+    pub cal: crate::calendar_view::CalState,
+    pub form: Option<crate::calendar_view::EventForm>,
 }
 
 /// A Buffer post's status: its colour and label.
@@ -83,23 +87,33 @@ pub enum Entry {
     Due { project: Box<Project>, item: Box<plane::Item> },
     /// A cycle starting or ending that day.
     Cycle { name: String, starts: bool, project: String },
+    /// A calendar event; `whole_day` when it fills the day (all day, or a
+    /// later day of a longer one).
+    Event { at: Timestamp, ev: Value, whole_day: bool },
 }
 
 impl Entry {
     fn rank(&self) -> (u8, i64) {
         match self {
             Entry::Cycle { .. } => (0, 0),
-            Entry::Due { .. } => (1, 0),
-            Entry::Buffer { at, .. } | Entry::Article { at, .. } => (2, at.as_second()),
+            Entry::Event { whole_day: true, .. } => (1, 0),
+            Entry::Due { .. } => (1, 1),
+            Entry::Buffer { at, .. } | Entry::Article { at, .. } | Entry::Event { at, .. } => (2, at.as_second()),
         }
     }
 }
 
 /// Everything by local day. Plane dates have no time, so they lead the day;
 /// timed entries follow in order. Done items and locked projects are left out.
-pub fn by_day(buffer: &[Value], articles: &[Value], projects: &[Project], tz: &TimeZone) -> BTreeMap<Date, Vec<Entry>> {
+pub fn by_day(buffer: &[Value], articles: &[Value], projects: &[Project], events: &[Value], tz: &TimeZone) -> BTreeMap<Date, Vec<Entry>> {
     let mut days: BTreeMap<Date, Vec<Entry>> = BTreeMap::new();
     let mut put = |d: Date, e: Entry| days.entry(d).or_default().push(e);
+    for ev in events {
+        let Ok(at) = str_of(ev, "start").parse::<Timestamp>() else { continue };
+        for (d, whole_day) in crate::calendar_view::event_days(ev, tz) {
+            put(d, Entry::Event { at, ev: ev.clone(), whole_day });
+        }
+    }
     for p in buffer {
         let when = match str_of(p, "sentAt") {
             s if str_of(p, "status") == "sent" && !s.is_empty() => s,
@@ -182,8 +196,11 @@ impl Relay {
             loading: false,
             error: None,
             load_gen: 0,
+            cal: Default::default(),
+            form: None,
         });
         self.timeline_sources(false, cx);
+        self.calendar_load(cx);
     }
 
     /// Buffer's organizations and channels (cached, then fresh) and the
@@ -257,6 +274,8 @@ impl Relay {
 
     /// Loads the window's Buffer posts; with `settle`, only once steps stop.
     fn timeline_calendar(&mut self, fresh: bool, settle: bool, cx: &mut Context<Self>) {
+        // The Mac's calendars are local: no need to wait for steps to stop.
+        self.calendar_events(cx);
         let Some(core) = self.plane.core.clone() else { return };
         let Some(v) = self.timeline.as_mut() else { return };
         if v.buffer_on != Some(true) || v.org.is_empty() {
@@ -326,6 +345,12 @@ impl Relay {
                 self.open_post(id, window, cx);
             }
             Entry::Cycle { .. } => {}
+            Entry::Event { ev, .. } => {
+                if ev["editable"] == true {
+                    let day = self.timeline.as_ref().map(|v| v.day).unwrap_or_else(|| jiff::Zoned::now().date());
+                    self.event_form_open(Some(ev), day, window, cx);
+                }
+            }
             Entry::Due { project, item } => {
                 let Some(state) = project.state(&item.state_id).cloned() else { return };
                 self.go(Route::Project(project.id.clone()), window, cx);
@@ -343,7 +368,7 @@ impl Relay {
         let Some(v) = self.timeline.as_ref() else { return div().into_any_element() };
         let tz = TimeZone::system();
         let posts = v.buffer.as_ref().and_then(|b| b["posts"].as_array().cloned()).unwrap_or_default();
-        let days = by_day(&posts, &v.articles, &self.plane.snapshot.projects, &tz);
+        let days = by_day(&posts, &v.articles, &self.plane.snapshot.projects, &v.cal.events, &tz);
         let today = jiff::Zoned::now().date();
         let week = week_of(v.day);
         let on_today = if v.weekly { monday_of(v.day) == monday_of(today) } else { v.day == today };
@@ -407,13 +432,15 @@ impl Relay {
                     .flex_col()
                     .gap(px(4.))
                     .child(div().text_size(px(20.)).text_color(rgb(t::TEXT_STRONG)).child("Timeline"))
-                    .child(div().text_size(px(13.)).text_color(rgb(t::TEXT_DIM)).child("What's going out on Buffer, what's published on Dev.to and what's due in Plane.")),
+                    .child(div().text_size(px(13.)).text_color(rgb(t::TEXT_DIM)).child("What's going out on Buffer, what's published on Dev.to, what's due in Plane and what's in your calendar.")),
             )
+            .children(self.calendar_buttons(cx))
             .children(orgs)
             .child(views)
             .child(button("tl-refresh", if v.loading { "Loading…" } else { "Refresh" }, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.timeline_sources(true, cx);
                 this.timeline_calendar(true, false, cx);
+                this.calendar_load(cx);
             })));
 
         let back = if v.weekly { "‹ Previous week" } else { "‹ Previous day" };
@@ -435,20 +462,20 @@ impl Relay {
             }))
             .children(loaded.map(|l| div().ml_auto().text_size(px(11.)).text_color(rgb(t::TEXT_DIM)).child(format!("Buffer posts from {l}"))));
 
-        let mut notes = vec![];
+        let mut notes: Vec<gpui::AnyElement> = self.calendar_notes(cx).into_iter().collect();
         if let Some(e) = &v.error {
-            notes.push(div().text_size(px(12.)).text_color(rgb(t::DANGER)).child(e.clone()));
+            notes.push(div().text_size(px(12.)).text_color(rgb(t::DANGER)).child(e.clone()).into_any_element());
         }
         if let Some(b) = &v.buffer {
             if !str_of(b, "limited").is_empty() {
-                notes.push(div().text_size(px(12.)).text_color(rgb(t::WARN)).child(format!("{}. Showing the posts Relay already has.", str_of(b, "limited"))));
+                notes.push(div().text_size(px(12.)).text_color(rgb(t::WARN)).child(format!("{}. Showing the posts Relay already has.", str_of(b, "limited"))).into_any_element());
             }
             if b["partial"] == true {
-                notes.push(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("This account has a lot of posts, so Relay read the first pages only. Some posts may be missing."));
+                notes.push(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child("This account has a lot of posts, so Relay read the first pages only. Some posts may be missing.").into_any_element());
             }
         }
-        if v.buffer_on == Some(false) && v.articles.is_empty() && self.plane.snapshot.projects.is_empty() {
-            notes.push(div().text_size(px(13.)).text_color(rgb(t::TEXT_DIM)).child("Connect Plane, Buffer or Dev.to to fill the timeline."));
+        if v.buffer_on == Some(false) && v.articles.is_empty() && self.plane.snapshot.projects.is_empty() && !v.cal.granted() {
+            notes.push(div().text_size(px(13.)).text_color(rgb(t::TEXT_DIM)).child("Connect Plane, Buffer, Dev.to or your calendar to fill the timeline.").into_any_element());
         }
 
         let strip = v.weekly.then(|| {
@@ -543,6 +570,10 @@ impl Relay {
         let articles = entries.iter().filter(|e| matches!(e, Entry::Article { .. })).count();
         let due = entries.iter().filter(|e| matches!(e, Entry::Due { .. })).count();
         let cycle = entries.iter().any(|e| matches!(e, Entry::Cycle { .. }));
+        let events: Vec<u32> = entries
+            .iter()
+            .filter_map(|e| if let Entry::Event { ev, .. } = e { Some(crate::calendar_view::hex(str_of(ev, "color"))) } else { None })
+            .collect();
         let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
         let mut parts = vec![];
         if !posts.is_empty() {
@@ -553,6 +584,9 @@ impl Relay {
         }
         if due > 0 {
             parts.push(format!("{due} due"));
+        }
+        if !events.is_empty() {
+            parts.push(plural(events.len(), "event"));
         }
         let summary = if failed > 0 { format!("{failed} failed") } else if parts.is_empty() { "—".into() } else { parts.join(" · ") };
         div()
@@ -587,7 +621,8 @@ impl Relay {
                     .gap(px(4.))
                     .children(posts.iter().take(6).map(|p| div().size(px(6.)).rounded_full().bg(rgb(status_style(str_of(p, "status")).0))))
                     .when(articles > 0, |x| x.child(div().size(px(6.)).rounded(px(1.)).bg(rgb(ARTICLE))))
-                    .when(due > 0, |x| x.child(div().size(px(6.)).rounded(px(1.)).bg(rgb(DUE)))),
+                    .when(due > 0, |x| x.child(div().size(px(6.)).rounded(px(1.)).bg(rgb(DUE))))
+                    .children(events.iter().take(6).map(|&c| div().w(px(8.)).h(px(4.)).rounded(px(2.)).bg(rgb(c)))),
             )
             .child(div().mt_auto().truncate().text_size(px(10.5)).text_color(rgb(if failed > 0 { t::DANGER } else { t::TEXT_DIM })).child(summary))
             .when(click, |x| x.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.timeline_pick(d, cx))))
@@ -692,6 +727,46 @@ impl Relay {
                         ),
                 )
             }
+            Entry::Event { at, ev, whole_day } => {
+                let color = crate::calendar_view::hex(str_of(ev, "color"));
+                let end = str_of(ev, "end").parse::<Timestamp>().ok();
+                let time = if *whole_day { "All day".to_string() } else { end.map(|e| format!("{}–{}", clock(*at), clock(e))).unwrap_or_else(|| clock(*at)) };
+                let editable = ev["editable"] == true;
+                let mut about = vec![str_of(ev, "calendar").to_string()];
+                if !str_of(ev, "location").is_empty() {
+                    about.push(str_of(ev, "location").to_string());
+                }
+                if ev["recurring"] == true {
+                    about.push("repeats".into());
+                }
+                if !editable {
+                    about.push("read-only".into());
+                }
+                card().child(div().w(px(84.)).flex_none().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).child(time)).child(
+                    div()
+                        .id(SharedString::from(format!("tl-open-{i}")))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .gap(px(10.))
+                        .when(editable, |d| d.cursor_pointer())
+                        .child(div().w(px(3.)).flex_none().rounded(px(2.)).bg(rgb(color)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(div().text_size(px(14.)).text_color(rgb(t::TEXT_STRONG)).child(match str_of(ev, "title") {
+                                    "" => "(no title)".to_string(),
+                                    s => s.to_string(),
+                                }))
+                                .child(div().text_size(px(12.)).text_color(rgb(t::TEXT_DIM)).truncate().child(about.join(" · "))),
+                        )
+                        .on_click(open),
+                )
+            }
             Entry::Cycle { name, starts, project } => card().child(when("All day".into())).child(
                 div()
                     .flex_1()
@@ -756,6 +831,7 @@ fn legend() -> gpui::Div {
         }))
         .child(dot(ARTICLE, "Published on Dev.to", false))
         .child(dot(DUE, "Due in Plane", false))
+        .child(div().flex().items_center().gap(px(6.)).child(div().w(px(8.)).h(px(4.)).rounded(px(2.)).bg(rgb(0x60a5fa))).child("Calendar event, in its calendar's colour"))
         .child(div().flex().items_center().gap(px(6.)).child("⚑").child("Cycle starts or ends"))
 }
 
@@ -796,17 +872,27 @@ mod tests {
         let mut locked = p.clone();
         locked.locked = true;
 
-        let days = by_day(&buffer, &articles, &[p, locked], &tz);
-        let ids: Vec<String> = days[&date(2026, 12, 14)]
-            .iter()
-            .map(|e| match e {
-                Entry::Buffer { post, .. } | Entry::Article { row: post, .. } => str_of(post, "id").to_string(),
-                Entry::Due { item, .. } => item.id.clone(),
-                Entry::Cycle { name, .. } => name.clone(),
-            })
-            .collect();
-        // Cycles, then due items; then by time, a sent post by when it went out.
-        assert_eq!(ids, ["Sprint", "Sprint", "open", "b1", "a", "b2"]);
-        assert_eq!(days.len(), 1);
+        let events = vec![
+            json!({"id": "e-lunch", "start": "2026-12-14T12:00:00Z", "end": "2026-12-14T13:00:00Z"}),
+            json!({"id": "e-trip", "start": "2026-12-14T00:00:00Z", "end": "2026-12-14T23:59:59Z", "allDay": true}),
+            json!({"id": "e-late", "start": "2026-12-14T23:00:00Z", "end": "2026-12-15T01:00:00Z"}),
+        ];
+        let days = by_day(&buffer, &articles, &[p, locked], &events, &tz);
+        let ids = |d| -> Vec<String> {
+            days[&d]
+                .iter()
+                .map(|e| match e {
+                    Entry::Buffer { post, .. } | Entry::Article { row: post, .. } | Entry::Event { ev: post, .. } => str_of(post, "id").to_string(),
+                    Entry::Due { item, .. } => item.id.clone(),
+                    Entry::Cycle { name, .. } => name.clone(),
+                })
+                .collect()
+        };
+        // Cycles, all-day events, then due items; then by time, a sent post by
+        // when it went out.
+        assert_eq!(ids(date(2026, 12, 14)), ["Sprint", "Sprint", "e-trip", "open", "b1", "a", "e-lunch", "b2", "e-late"]);
+        // The overnight event fills the next morning too.
+        assert_eq!(ids(date(2026, 12, 15)), ["e-late"]);
+        assert_eq!(days.len(), 2);
     }
 }

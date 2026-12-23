@@ -1,0 +1,38 @@
+{
+  "id": "relay.calendar",
+  "name": "Calendar",
+  "publisher": "Relay",
+  "version": "0.1.0",
+  "min_relay": "0.0.0",
+  "exec": "relay-calendar",
+  "legacy_core": false,
+  "services": [
+    "CalendarService"
+  ],
+  "permissions": [
+    "calendar",
+    "vault",
+    "logs"
+  ],
+  "provides": [
+    "calendar-events"
+  ],
+  "contributes": {
+    "views": [
+      {
+        "id": "timeline",
+        "title": "Timeline"
+      }
+    ],
+    "sidebar": [
+      {
+        "id": "timeline",
+        "title": "Timeline",
+        "icon": "calendar",
+        "section": "top",
+        "view": "timeline",
+        "order": 1
+      }
+    ]
+  }
+}

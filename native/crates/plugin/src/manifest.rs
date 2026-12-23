@@ -42,7 +42,7 @@ pub struct Manifest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Permission { Vault, Secrets, Ai, Network, LockedData, Logs, Notify }
+pub enum Permission { Vault, Secrets, Ai, Network, LockedData, Logs, Notify, Calendar }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +111,7 @@ impl Permission {
             Permission::LockedData => "locked_data",
             Permission::Logs => "logs",
             Permission::Notify => "notify",
+            Permission::Calendar => "calendar",
         }
     }
 }

@@ -53,6 +53,7 @@ pub fn permission_text(p: Permission) -> &'static str {
         Permission::LockedData => "See locked Plane projects while you've unlocked them",
         Permission::Logs => "Write to Relay's logs",
         Permission::Notify => "Show notices",
+        Permission::Calendar => "Read and change your Mac's calendars (macOS asks you first)",
     }
 }
 
@@ -307,7 +308,7 @@ mod tests {
 
     #[test]
     fn every_permission_is_described() {
-        for p in [Permission::Vault, Permission::Secrets, Permission::Ai, Permission::Network, Permission::LockedData, Permission::Logs, Permission::Notify] {
+        for p in [Permission::Vault, Permission::Secrets, Permission::Ai, Permission::Network, Permission::LockedData, Permission::Logs, Permission::Notify, Permission::Calendar] {
             assert!(!permission_text(p).is_empty());
         }
     }

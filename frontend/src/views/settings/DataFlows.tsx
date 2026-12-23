@@ -31,6 +31,10 @@ const FLOWS: { what: string; where: string }[] = [
     where: "Read-only. Dev.to's numbers come from the article list Relay already syncs. Buffer's post metrics use your sign-in, or an optional personal key kept in the keychain and used for nothing else.",
   },
   {
+    what: "Calendar",
+    where: "Native app on macOS only, once macOS asks you. Relay reads the events for the days the Timeline shows from your Mac's calendars, and changes only the events you add, edit or delete there. It keeps no copy, and event text is never logged.",
+  },
+  {
     what: "AI providers",
     where: "Only what you ask them to draft. Content from private projects only goes to a provider you marked private, or Ollama and LM Studio on their default ports.",
   },

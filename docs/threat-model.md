@@ -253,6 +253,17 @@ user's secrets, or sends private projects to a model.
   builds can be pointed at a throwaway index (`RELAY_PLUGIN_INDEX_URL`,
   `RELAY_PLUGIN_INDEX_KEY`); release builds use only the built-in key, and
   until that key exists nothing can be installed from an index.
+- **The Calendar plugin** (`native/crates/calendar`, `relay.calendar`, macOS
+  only) reads and writes the Mac's calendars through EventKit. It needs the
+  `calendar` permission, shown on its card, and macOS's own consent, asked
+  only when the user clicks Connect Calendar on the Timeline (the usage text
+  is in the plugin's embedded Info.plist and the app's). It reads the events
+  of the window the Timeline shows, and saves or deletes only the event the
+  user edits; a repeating event changes for that occurrence only, and
+  calendars that can't be changed (birthdays, holidays, subscriptions) are
+  refused. Relay keeps no copy of events: only the IDs of calendars the user
+  hid, vault-encrypted. Event titles, locations and notes are never logged;
+  the plugin logs that an event was saved or removed, nothing more.
 - Plugins' log lines go to the in-memory logs under the `plugins` subsystem;
   their notifications become toasts.
 - **Known gap:** a plugin runs as the user, so an enabled plugin can do what

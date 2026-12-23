@@ -15,6 +15,7 @@ mod promote_view;
 mod promotions_view;
 mod post_meta;
 mod timeline_view;
+mod calendar_view;
 mod core;
 mod guide_plane;
 mod guide_view;
@@ -596,6 +597,13 @@ impl Relay {
             }
             return;
         }
+        if self.event_form_open_now() && self.route == Route::Timeline {
+            if ks.key == "escape" {
+                cx.stop_propagation();
+                self.event_form_close(window, cx);
+            }
+            return;
+        }
         if self.post_dialog_open() && self.route == Route::Posts {
             if ks.key == "escape" {
                 cx.stop_propagation();
@@ -1152,6 +1160,7 @@ impl Render for Relay {
             .child(div().flex_1().h_full().overflow_hidden().child(self.main_view(cx)))
             .when(self.inbox_open, |d| d.child(self.inbox_view(cx)))
             .children(self.guide_view(cx))
+            .children(self.event_dialog(cx))
             .children(self.whats_new_view(cx))
             .children(self.transfer_view(cx))
             .children(self.palette_view(cx))

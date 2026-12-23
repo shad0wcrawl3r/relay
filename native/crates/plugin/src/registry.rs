@@ -247,12 +247,16 @@ impl Registry {
     }
 
     /// Sidebar entries of enabled plugins, by section and then order.
+    /// Sidebar entries of enabled plugins, one per id: plugins that feed the
+    /// same page (Timeline: Buffer and Calendar) share its entry.
     pub fn sidebar(&self) -> Vec<SidebarEntry> {
+        let mut seen = std::collections::HashSet::new();
         let mut out: Vec<SidebarEntry> = self
             .plugins
             .iter()
             .filter(|p| p.enabled())
             .flat_map(|p| p.manifest.contributes.sidebar.iter().cloned())
+            .filter(|e| seen.insert(e.id.clone()))
             .collect();
         out.sort_by_key(|e| (e.section, e.order));
         out
@@ -375,6 +379,17 @@ mod tests {
         .unwrap();
         let ids: Vec<String> = r.sidebar().into_iter().map(|e| e.id).collect();
         assert_eq!(ids, ["top", "w1", "w2", "run"]);
+    }
+
+    #[test]
+    fn a_shared_entry_shows_once() {
+        let mut r = Registry::new();
+        for id in ["a.one", "a.two"] {
+            add(&mut r, id, r#""contributes":{"views":[{"id":"t","title":"T"}],"sidebar":[
+                {"id":"timeline","title":"Timeline","icon":"i","section":"top","view":"t"}]}"#)
+            .unwrap();
+        }
+        assert_eq!(r.sidebar().len(), 1);
     }
 
     #[test]
