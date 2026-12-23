@@ -12,6 +12,7 @@ that heading to the new version.
 - Two copies of Relay signed in to Plane no longer knock each other's sign-in out.
 - Ollama and LM Studio on another machine work when given just their address (or Ollama's /api path); Relay used to get "404" for every request.
 - Releases come with a signed checksum list (SHA256SUMS.minisig, a post-quantum signature), so you can check a download is the one Relay's CI built. SECURITY.md says how.
+- Security: an installed plugin can no longer take over Relay's own services, which would have handed it every plugin's keys and prompts.
 
 ## 0.1.4 — 2026-11-13
 

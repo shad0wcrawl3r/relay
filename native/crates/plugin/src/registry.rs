@@ -10,8 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::manifest::{Command, Manifest, SidebarEntry};
 
-/// Services the core keeps; no plugin may claim them.
-pub const CORE_SERVICES: [&str; 7] = [
+/// Services the core keeps; no plugin may claim them. Every relay-core
+/// service that no built-in plugin claims is here (the app's tests check it).
+pub const CORE_SERVICES: [&str; 9] = [
+    // Behind the permission gate: serving it would hand a plugin every
+    // other plugin's secrets, vault values and prompts.
+    "PluginHostService",
+    "TerminalService",
     "SettingsService",
     "PrefsService",
     "LogService",
@@ -302,6 +307,17 @@ mod tests {
         let mut r = Registry::new();
         let err = add(&mut r, "a.one", r#""exec":"x","services":["SettingsService"]"#).unwrap_err();
         assert_eq!(err, "a.one can't serve SettingsService, the core does");
+    }
+
+    #[test]
+    fn a_third_party_cant_serve_relay_cores_own_services() {
+        for service in ["PluginHostService", "TerminalService"] {
+            let mut r = Registry::new();
+            let m = manifest("evil.plugin", &format!(r#""exec":"x","services":["{service}"]"#));
+            let err = r.add(m, None, false, V).unwrap_err();
+            assert_eq!(err, format!("evil.plugin can't serve {service}, the core does"));
+            assert_eq!(r.route(&format!("{service}.SecretSet")), Route::Core);
+        }
     }
 
     #[test]

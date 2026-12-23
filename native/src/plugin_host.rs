@@ -70,7 +70,7 @@ struct Found<T> {
 
 impl Bridge {
     fn call(&self, method: &str, args: Vec<Value>) -> Result<Value, String> {
-        block_on(self.core.call(&format!("PluginHostService.{method}"), args)).map_err(|e| format!("{e:#}"))
+        block_on(self.core.call_core(&format!("PluginHostService.{method}"), args)).map_err(|e| format!("{e:#}"))
     }
 
     fn get<T: serde::de::DeserializeOwned>(&self, method: &str, args: Vec<Value>) -> Result<T, String> {
@@ -275,10 +275,10 @@ impl Relay {
             }
         })
         .detach();
-        let dir = core.get::<String>("PluginHostService.Dir", vec![]);
+        let dir = core.call_core("PluginHostService.Dir", vec![]);
         cx.spawn(async move |this, cx| {
-            let dir = match dir.await {
-                Ok(d) if !d.is_empty() => PathBuf::from(d),
+            let dir = match dir.await.ok().as_ref().and_then(Value::as_str) {
+                Some(d) if !d.is_empty() => PathBuf::from(d),
                 _ => return,
             };
             let errors = cx.background_executor().spawn({
@@ -499,7 +499,7 @@ impl Relay {
                     },
                     None => (Value::Null, format!("{method}: no running plugin serves it")),
                 };
-                let _ = core.call("PluginHostService.Reply", vec![id, result, Value::from(err)]).await;
+                let _ = core.call_core("PluginHostService.Reply", vec![id, result, Value::from(err)]).await;
             })
             .detach();
     }
@@ -512,7 +512,7 @@ impl Relay {
         let served: Vec<String> =
             live().keys().filter_map(|id| reg.get(id)).flat_map(|p| p.manifest.services.iter().cloned()).collect();
         drop(reg);
-        let call = core.call("PluginHostService.SetServed", vec![json!(served)]);
+        let call = core.call_core("PluginHostService.SetServed", vec![json!(served)]);
         std::thread::spawn(move || block_on(call));
     }
 

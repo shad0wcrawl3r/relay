@@ -97,7 +97,7 @@ impl Relay {
         let Some(core) = self.plane.core.clone() else { return };
         for (id, key) in lookups {
             let Ok(name) = namespaced(&id, &key) else { continue };
-            let get = core.call("PluginHostService.SecretGet", vec![json!(name)]);
+            let get = core.call_core("PluginHostService.SecretGet", vec![json!(name)]);
             cx.spawn(async move |this, cx| {
                 let found = get.await.ok().and_then(|v| v.get("found").and_then(Value::as_bool)).unwrap_or(false);
                 this.update(cx, |this, cx| {
@@ -137,7 +137,7 @@ impl Relay {
     fn set_plugin_secret(&mut self, id: &str, key: &str, value: String, cx: &mut Context<Self>) {
         let (Some(core), Ok(name)) = (self.plane.core.clone(), namespaced(id, key)) else { return };
         let clear = value.is_empty();
-        let call = core.call("PluginHostService.SecretSet", vec![json!(name), json!(value)]);
+        let call = core.call_core("PluginHostService.SecretSet", vec![json!(name), json!(value)]);
         let (id, key) = (id.to_string(), key.to_string());
         cx.spawn(async move |this, cx| {
             let r = call.await;

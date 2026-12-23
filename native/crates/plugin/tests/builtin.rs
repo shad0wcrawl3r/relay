@@ -39,7 +39,7 @@ fn routes() {
     assert_eq!(r.route("ShipLogService.Draft"), Route::Plugin("relay.plane".into()));
     assert_eq!(r.route("BufferService.Overview"), Route::Plugin("relay.buffer".into()));
     assert_eq!(r.route("SettingsService.Get"), Route::Core);
-    assert_eq!(r.route("TerminalService.List"), Route::Unknown);
+    assert_eq!(r.route("TerminalService.List"), Route::Core);
 }
 
 #[test]

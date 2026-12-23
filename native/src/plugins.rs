@@ -331,6 +331,25 @@ mod tests {
         assert!(exec_serves(catalog(), "ShipLogService"));
         assert!(exec_serves(catalog(), "PostService"));
         assert!(!exec_serves(catalog(), "SettingsService"));
+    /// Every service relay-core registers is either the core's or claimed by
+    /// a built-in, so no installed plugin can take one over.
+    #[test]
+    fn no_installed_plugin_can_claim_a_relay_core_service() {
+        let services = include_str!("../../services.go");
+        let named = &services[services.find("func (s *services) named()").unwrap()..];
+        let core = include_str!("../../core.go");
+        let names: Vec<&str> = named
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('"')?.split_once("\":").map(|(n, _)| n))
+            .chain(core.split("srv.Register(\"").skip(1).filter_map(|s| s.split('"').next()))
+            .collect();
+        assert!(names.contains(&"PluginHostService") && names.contains(&"SettingsService"), "{names:?}");
+        for name in names {
+            let claimed = base().plugins().iter().any(|p| p.manifest.services.iter().any(|s| s == name));
+            assert!(claimed || relay_plugin::registry::CORE_SERVICES.contains(&name), "{name} can be claimed");
+        }
+    }
+
         assert!(!exec_serves(catalog(), "TerminalService"), "no plugin claims it");
     }
 

@@ -133,23 +133,34 @@ impl Core {
         });
         // A method whose plugin is off never reaches relay-core.
         let allowed = if to_plugin.is_some() { Ok(()) } else { crate::plugins::check_core_call(method) };
-        let (tx, rx) = async_channel::bounded(1);
-        let mut sent = Ok(());
-        if allowed.is_ok() && to_plugin.is_none() {
-            let id = self.next.fetch_add(1, Ordering::Relaxed);
-            self.pending.lock().unwrap().insert(id, tx);
-            let line = serde_json::json!({ "id": id, "method": method, "args": args }).to_string() + "\n";
-            sent = self.out.lock().unwrap().write_all(line.as_bytes());
-            if sent.is_err() {
-                self.pending.lock().unwrap().remove(&id);
-            }
-        }
+        let direct = (allowed.is_ok() && to_plugin.is_none()).then(|| self.call_core(method, args));
         let method = method.to_string();
         async move {
             if let Some(call) = to_plugin {
                 return call.await.map_err(|e| anyhow!("{method}: {e}"));
             }
             allowed.map_err(|e| anyhow!(e))?;
+            match direct {
+                Some(call) => call.await,
+                None => Err(anyhow!("{method}: not sent")),
+            }
+        }
+    }
+
+    /// Calls relay-core itself, whatever any plugin claims to serve. The
+    /// plugin bridge and the secret fields use this: what they send must
+    /// never be routed to a plugin.
+    pub fn call_core(&self, method: &str, args: Vec<Value>) -> impl Future<Output = Result<Value>> + use<> {
+        let (tx, rx) = async_channel::bounded(1);
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.pending.lock().unwrap().insert(id, tx);
+        let line = serde_json::json!({ "id": id, "method": method, "args": args }).to_string() + "\n";
+        let sent = self.out.lock().unwrap().write_all(line.as_bytes());
+        if sent.is_err() {
+            self.pending.lock().unwrap().remove(&id);
+        }
+        let method = method.to_string();
+        async move {
             sent.with_context(|| format!("{method}: relay-core isn't running"))?;
             rx.recv().await.map_err(|_| anyhow!("relay-core stopped"))?
         }

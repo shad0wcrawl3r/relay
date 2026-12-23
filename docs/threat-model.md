@@ -204,6 +204,10 @@ user's secrets, or sends private projects to a model.
   projects, or prompts that name no project, only reach a private provider.
 - A plugin reaches another only through a capability it `requires`, sent to
   the plugin linked to that input in the flow editor
+- No plugin may claim the name of a relay-core service (`CORE_SERVICES` in
+  `relay-plugin/src/registry.rs`; a test compares it with `services.go`), and
+  the bridge and the secret fields call relay-core directly, never through
+  plugin routing.
   (`design/plugins-native.md` §5b). The provider exposes a fixed list of
   methods: the Dev.to plugin's `articles` lets Buffer read posts and record
   promotions, never send, publish or delete; the Buffer plugin's
