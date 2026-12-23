@@ -2,10 +2,9 @@
 # (native/scripts/package-macos.sh), uploaded as an artifact. Not a release:
 # releases still come from build.yml.
 #
-# Signing for other Macs happens only when the Apple secrets exist
-# (DOTHIS.md): Developer ID with the hardened runtime, then notarisation and
-# stapling. Without them the bundle is signed ad hoc and runs only where
-# it's built.
+# The bundle is signed ad hoc: no paid Apple signing or notarisation. A
+# release's downloads are vouched for by the minisign (SLH-DSA) signature on
+# its SHA256SUMS instead (build.yml).
 name: native
 
 on:
@@ -53,55 +52,6 @@ jobs:
         run: rustup update stable
       - name: Build Relay.app
         run: native/scripts/package-macos.sh
-
-      - name: Developer ID signing
-        id: sign
-        env:
-          CERT: ${{ secrets.MACOS_CERTIFICATE }}
-          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-        run: |
-          if [ -z "$CERT" ] || [ -z "$IDENTITY" ]; then
-            echo "No Apple signing secrets: the bundle stays signed ad hoc."
-            exit 0
-          fi
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          kc_password=$(openssl rand -hex 16)
-          security create-keychain -p "$kc_password" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$kc_password" "$keychain"
-          printf '%s' "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          app=bin/native/Relay.app
-          # The executables inside first, then the bundle.
-          for b in "$app"/Contents/MacOS/*; do
-            [ "$(basename "$b")" = relay-native ] && continue
-            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$b"
-          done
-          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$app"
-          codesign --verify --deep --strict "$app"
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-
-      - name: Notarise
-        if: steps.sign.outputs.signed == 'true'
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          app=bin/native/Relay.app
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarise.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notarise.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
-          xcrun stapler staple "$app"
-          spctl --assess --type execute --verbose "$app"
-          # The zip again, now with the stapled bundle.
-          version=$(sed -n 's/^  version: "\([^"]*\)".*/\1/p' build/config.yml | head -1)
-          zip="bin/native/Relay-native-$version-darwin-arm64.zip"
-          rm -f "$zip" && ditto -c -k --keepParent "$app" "$zip"
-          (cd bin/native && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256")
 
       - uses: actions/upload-artifact@v7
         with:

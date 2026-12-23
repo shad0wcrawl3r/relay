@@ -28,6 +28,20 @@ Please leave out real tokens, article text and anything from private projects.
 - Coordinated disclosure: please give a fix up to 90 days before publishing
   details. We'll agree on a date together.
 
+## Checking a download
+
+Every release has `SHA256SUMS`, signed as `SHA256SUMS.minisig` with Relay's
+release key (minisign 2, SLH-DSA: a post-quantum signature). With
+[minisign](https://jedisct1.github.io/minisign/) 2 or later:
+
+```sh
+minisign -V -m SHA256SUMS -x SHA256SUMS.minisig -P U0zwXcQ/6wysf1iLxPKdR1Z26USU46UFy+Uz0LmhDdv70PVrKowJmukP
+```
+
+then compare your download with its line in `SHA256SUMS`. The key is also in
+`build/relay-release.pub`. The plugin index (`relay-extensions`) has its own
+key: `U0x+f1CO5fK2RyHF4xs9RZYzXdE77adKFwH4Wwr5ELZ9QfUtgCStYCrJ`.
+
 ## Supported versions
 
 Only the latest release gets security fixes. Installed copies are offered the

@@ -335,8 +335,8 @@ plugin's.
    `native/scripts/package-macos.sh` puts relay-devto, relay-buffer and
    relay-plane beside relay-native in `Relay.app/Contents/MacOS`, where the
    app starts them; the bundle's signature covers them, so they carry no
-   separate hash. Developer ID signing and notarisation are CI's, not done
-   yet. For third-party plugins the app side is done:
+   separate hash. No paid Apple or Microsoft signing: releases are vouched
+   for by the signed `SHA256SUMS`. For third-party plugins the app side is done:
    `relay-plugin/src/index.rs` verifies the minisign signature, refuses an
    older `seq` than the newest seen (kept in the vault with the plugin
    choices), checks min_relay, https, the sha256 and the manifest, and
@@ -347,9 +347,16 @@ plugin's.
    and Remove; new plugins load after a restart, off. Index entries are
    `{manifest, downloads: {"darwin/arm64": {url, sha256}}, closed_source,
    source}` under `{seq, generated, plugins}`, signed as
-   `index.json.minisig` beside it. Still to do outside this repo: make the
-   index key (its secret goes in the `relay-extensions` CI secrets; put the
-   public key in `INDEX_KEY`), and the `relay-extensions` repo with the CI
-   checks DI-4 to DI-6. Debug builds can use a throwaway index through
+   `index.json.minisig` beside it. The index is the `relay-extensions` repo
+   (submodule `extensions/`): `relay-index` (in `relay-plugin`) checks each
+   pull request's entries, that published versions never change (DI-4),
+   the download hashes and the handshake on macOS and Linux (DI-5); after a
+   merge CI builds the next index and signs it with minisign 2 (SLH-DSA,
+   post-quantum) using its `INDEX_SECRET_KEY`. The public key is `INDEX_KEY`;
+   it's served from the Pages custom domain over https
+   (`ashwinbelbase.com.np/relay-extensions`), since github.io redirects
+   there over http. DI-6 (a plugin calling only what it declared) rests on
+   the gate refusing undeclared calls at runtime; a fixture run in CI is a
+   follow-up. Debug builds can use a throwaway index through
    `RELAY_PLUGIN_INDEX_URL` and `RELAY_PLUGIN_INDEX_KEY` (a local path
    works).

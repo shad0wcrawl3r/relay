@@ -120,15 +120,40 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # minisign 2 signs with SLH-DSA (post-quantum); Ubuntu's package is
+      # older. The release tarball, checked against minisign's published key
+      # when it was pinned.
+      - name: minisign
+        env:
+          MINISIGN_URL: https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          MINISIGN_SHA256: a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
+        run: |
+          curl -fsSL --proto '=https' "$MINISIGN_URL" -o "$RUNNER_TEMP/minisign.tar.gz"
+          echo "$MINISIGN_SHA256  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/minisign-linux/x86_64/minisign" /usr/local/bin/minisign
+          minisign -v
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           ls -la dist
           # Builds aren't code-signed, so a checksum list lets people check
           # a download is the file CI built.
           (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          # The list is signed with Relay's release key (its public half is
+          # build/relay-release.pub and the -P below),
+          # so the checksums themselves can be trusted. Required: a release
+          # never goes out unsigned.
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo "::error::RELEASE_SIGNING_KEY isn't set"; exit 1; }
+          umask 077
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/release.key"
+          minisign -S -s "$RUNNER_TEMP/release.key" -x dist/SHA256SUMS.minisig -m dist/SHA256SUMS -t "Relay $TAG SHA256SUMS" < /dev/null
+          rm -f "$RUNNER_TEMP/release.key"
+          minisign -V -m dist/SHA256SUMS -x dist/SHA256SUMS.minisig -P U0zwXcQ/6wysf1iLxPKdR1Z26USU46UFy+Uz0LmhDdv70PVrKowJmukP
           cat > notes.md <<'NOTES'
           ## Opening Relay the first time
 
@@ -141,6 +166,8 @@ jobs:
           **Linux:** `sudo apt install ./relay.deb` on Debian or Ubuntu; elsewhere extract the `.tar.gz` (needs GTK 4 and WebKitGTK 6).
 
           **Check a download:** compare it with `SHA256SUMS`: `shasum -a 256 <file>` on macOS, `sha256sum <file>` on Linux, `Get-FileHash <file>` in PowerShell.
+
+          **Check `SHA256SUMS` itself:** it's signed with Relay's release key (minisign 2, SLH-DSA, a post-quantum signature). With [minisign](https://jedisct1.github.io/minisign/) 2 or later: `minisign -V -m SHA256SUMS -x SHA256SUMS.minisig -P U0zwXcQ/6wysf1iLxPKdR1Z26USU46UFy+Uz0LmhDdv70PVrKowJmukP`
           NOTES
           # 0.0.x releases were previews; from 0.1.0 on a release is stable
           # and becomes GitHub's latest.

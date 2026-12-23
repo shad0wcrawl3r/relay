@@ -286,11 +286,21 @@ user's secrets, or sends private projects to a model.
 - No one tags or publishes releases by hand. A release PR that changes the
   version merges, CI checks the version, tags the commit and builds it.
 - Every pull request must pass macOS, Windows and Linux builds before it can
-  merge. Releases ship with `SHA256SUMS`.
+  merge. Releases ship with `SHA256SUMS`, signed (`SHA256SUMS.minisig`) with
+  Relay's release key: minisign 2, SLH-DSA, a post-quantum signature. Its
+  secret half is the repo's `RELEASE_SIGNING_KEY`; the public half is
+  `build/relay-release.pub` and in every release's notes. The release job
+  refuses to publish unsigned and checks the signature against that public
+  key. CI uses a pinned minisign release, checked by its sha256.
+- The plugin index is signed the same way with a separate key (the
+  `relay-extensions` repo's `INDEX_SECRET_KEY`), so one leaked key can't
+  sign for the other.
 - CI runs govulncheck, gitleaks, CodeQL (Go and TypeScript) and dependency
   review on every pull request. Dependabot watches Go modules, npm packages and
   GitHub Actions.
-- Builds are not code-signed yet. The download page documents how to open them.
+- Builds are not code-signed by Apple or Microsoft (that costs money). The
+  download page documents how to open them, and the signed `SHA256SUMS` is
+  how to tell a download is CI's.
   Signed build provenance and an SBOM are planned.
 
 ## Out of scope
@@ -307,4 +317,7 @@ user's secrets, or sends private projects to a model.
 - Fuzz the parsers that read outside input: OAuth state, disclosure lines, the
   changelog, service responses.
 - Signed build provenance and an SBOM for each release.
-- Code signing on macOS and Windows.
+- The updater (`updater.go`) checks a download against `SHA256SUMS` but not
+  yet `SHA256SUMS.minisig`, so a replaced release asset list would still be
+  believed. Verify the signature there.
+- Code signing on macOS and Windows (paid; not planned).
