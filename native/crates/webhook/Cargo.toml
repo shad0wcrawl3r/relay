@@ -1,0 +1,19 @@
+[package]
+name = "relay-webhook"
+version = "0.1.0"
+edition = "2024"
+description = "Relay's Webhook plugin: posts what happens in Relay to any URL, through a template."
+
+[[bin]]
+name = "relay-webhook"
+path = "src/main.rs"
+
+[dependencies]
+relay-plugin = { path = "../plugin" }
+serde_json = "1"
+minijinja = { version = "3", default-features = false, features = ["builtins", "json", "urlencode", "debug", "fuel", "serde", "std_collections"] }
+ureq = { version = "3", features = ["json"] }
+url = "2"
+
+[dev-dependencies]
+tiny_http = "0.12"

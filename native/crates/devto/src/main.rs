@@ -45,7 +45,15 @@ fn main() {
             let _ = ctx.set(c.clone());
         }
         match method.split_once('.') {
-            Some(("PostService", m)) => posts.handle(m, &args),
+            Some(("PostService", m)) => {
+                let r = posts.handle(m, &args);
+                if let Ok(v) = &r
+                    && let Some((event, data)) = relay_devto::events::after(m, v)
+                {
+                    let _ = c.emit(event, data);
+                }
+                r
+            }
             // The articles capability, for plugins that require it (Buffer).
             Some(("articles", m)) if relay_devto::ARTICLES.contains(&m) => posts.handle(m, &args),
             // Settings: nothing to set yet. Events: none listened to.

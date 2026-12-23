@@ -3,6 +3,7 @@
 
 pub mod disclosure;
 pub mod drift;
+pub mod events;
 pub mod forem;
 pub mod posts;
 pub mod service;

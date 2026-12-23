@@ -1,0 +1,33 @@
+{
+  "id": "relay.webhook",
+  "name": "Webhooks",
+  "publisher": "Relay",
+  "version": "0.1.0",
+  "min_relay": "0.1.4",
+  "exec": "relay-webhook",
+  "services": ["WebhookService"],
+  "permissions": ["network", "secrets", "logs", "notify"],
+  "listens": ["devto:draft", "devto:published", "buffer:failed"],
+  "contributes": {
+    "commands": [
+      { "id": "webhook-test", "title": "Webhooks: send a test to each", "call": "WebhookService.Test" }
+    ],
+    "settings": [
+      { "key": "hook1_on", "title": "Webhook 1: when", "kind": "choice", "choices": ["Off", "Article published", "Draft sent to Dev.to", "Buffer post failed"], "default": "Off" },
+      { "key": "hook1_url", "title": "Webhook 1: URL", "kind": "secret", "help": "Kept in your keychain. https, or http to this computer or your local network." },
+      { "key": "hook1_format", "title": "Webhook 1: format", "kind": "choice", "choices": ["Discord", "Slack", "JSON", "Text", "Form"], "default": "JSON" },
+      { "key": "hook1_template", "title": "Webhook 1: template", "kind": "string", "help": "Jinja-style, e.g. New post: {{ title }} {{ url }}. Fields: event, title, description, tags, series, url, id, canonicalUrl; Buffer: channel, error, postId. Empty sends the event as JSON." },
+      { "key": "hook1_header", "title": "Webhook 1: extra header", "kind": "secret", "help": "Optional, e.g. Authorization: Bearer …" },
+      { "key": "hook2_on", "title": "Webhook 2: when", "kind": "choice", "choices": ["Off", "Article published", "Draft sent to Dev.to", "Buffer post failed"], "default": "Off" },
+      { "key": "hook2_url", "title": "Webhook 2: URL", "kind": "secret" },
+      { "key": "hook2_format", "title": "Webhook 2: format", "kind": "choice", "choices": ["Discord", "Slack", "JSON", "Text", "Form"], "default": "JSON" },
+      { "key": "hook2_template", "title": "Webhook 2: template", "kind": "string" },
+      { "key": "hook2_header", "title": "Webhook 2: extra header", "kind": "secret" },
+      { "key": "hook3_on", "title": "Webhook 3: when", "kind": "choice", "choices": ["Off", "Article published", "Draft sent to Dev.to", "Buffer post failed"], "default": "Off" },
+      { "key": "hook3_url", "title": "Webhook 3: URL", "kind": "secret" },
+      { "key": "hook3_format", "title": "Webhook 3: format", "kind": "choice", "choices": ["Discord", "Slack", "JSON", "Text", "Form"], "default": "JSON" },
+      { "key": "hook3_template", "title": "Webhook 3: template", "kind": "string" },
+      { "key": "hook3_header", "title": "Webhook 3: extra header", "kind": "secret" }
+    ]
+  }
+}

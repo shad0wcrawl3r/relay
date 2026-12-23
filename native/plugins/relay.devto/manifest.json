@@ -20,6 +20,10 @@
   "provides": [
     "articles"
   ],
+  "emits": [
+    "devto:draft",
+    "devto:published"
+  ],
   "requires": [
     {
       "capability": "plane-items",
