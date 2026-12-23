@@ -364,9 +364,9 @@ plugin's.
    the download hashes and the handshake on macOS and Linux (DI-5); after a
    merge CI builds the next index and signs it with minisign 2 (SLH-DSA,
    post-quantum) using its `INDEX_SECRET_KEY`. The public key is `INDEX_KEY`;
-   it's served from the Pages custom domain over https
-   (`ashwinbelbase.com.np/relay-extensions`), since github.io redirects
-   there over http. DI-6 (a plugin calling only what it declared) rests on
+   CI pushes it to relay-extensions' `index` branch, and Relay's site
+   (`pages.yml`) serves it at `https://relay.shadowcrawler.dev/extensions/`
+   after checking the signature again. DI-6 (a plugin calling only what it declared) rests on
    the gate refusing undeclared calls at runtime; a fixture run in CI is a
    follow-up. Debug builds can use a throwaway index through
    `RELAY_PLUGIN_INDEX_URL` and `RELAY_PLUGIN_INDEX_KEY` (a local path

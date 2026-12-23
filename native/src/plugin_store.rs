@@ -24,8 +24,9 @@ use crate::plugins;
 use crate::posts_view::button;
 use crate::theme as t;
 
-/// Where the signed index is published.
-pub const INDEX_URL: &str = "https://ashwinbelbase.com.np/relay-extensions/index.json";
+/// Where the signed index is published: Relay's site, which takes it from
+/// relay-extensions' `index` branch (and checks its signature) at each deploy.
+pub const INDEX_URL: &str = "https://relay.shadowcrawler.dev/extensions/index.json";
 /// The minisign public key the index is signed with: SLH-DSA, a
 /// post-quantum signature (minisign 2). Its secret half is the
 /// relay-extensions repo's INDEX_SECRET_KEY.
