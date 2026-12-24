@@ -309,7 +309,10 @@ user's secrets, or sends private projects to a model.
   The Dev.to plugin remembers which milestones it announced (article IDs
   and numbers, vault-encrypted), and its first look announces nothing. Dev.to's events carry the article's ID, title, description,
   tags, series, canonical and public links, never the body; Buffer's carry
-  IDs, the channel and the error, never post text. Each hook's body comes
+  IDs, the channel and the error, never post text. The Buffer plugin
+  remembers which failures it announced (post IDs and due times,
+  vault-encrypted, the last 1,000, dropped on sign-out), so a restart doesn't
+  send an old one again. Each hook's body comes
   from the user's template (minijinja, a fuel limit and 64 KiB cap, no file
   or include access) in a Discord, Slack, JSON, plain text or form shape.
   URLs and extra headers are secrets in the keychain. A URL must be https,

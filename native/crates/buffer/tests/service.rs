@@ -265,6 +265,51 @@ fn failed_posts_are_reported_once() {
 }
 
 #[test]
+fn a_failure_is_first_reported_in_one_launch_only() {
+    let (f, relay, svc) = setup();
+    let failed = |posts: &[(&str, &str)]| {
+        let edges: Vec<Value> = posts
+            .iter()
+            .map(|(id, due)| json!({"node": {"id": id, "dueAt": due, "error": {"message": "x"}}}))
+            .collect();
+        ok_data(json!({"posts": {"edges": edges, "pageInfo": {}}}))
+    };
+    let acct = || ok_data(json!({"account": {"organizations": [{"id": "o1"}]}}));
+    // Each service is one launch of Relay, over the same stored values.
+    let launch = |svc: &BufferService, posts: &[(&str, &str)]| {
+        f.state
+            .lock()
+            .unwrap()
+            .api_replies
+            .extend([acct(), failed(posts)]);
+        svc.watch_once();
+        let new = relay.payloads.lock().unwrap().pop().unwrap().1["new"].clone();
+        new.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["id"].as_str().unwrap().to_string(), p["firstReport"] == true))
+            .collect::<Vec<_>>()
+    };
+    let again = || {
+        let store = Shared::default();
+        store.put(&token("a", "r", 3600));
+        BufferService::new(client(&f, &store), relay.clone(), true)
+    };
+    let (mon, tue) = ("2026-12-21T10:00:00Z", "2026-12-22T10:00:00Z");
+    assert_eq!(launch(&svc, &[("e1", mon)]), [("e1".to_string(), true)]);
+    // The app still hears about e1 after a restart, but not as a first report.
+    assert_eq!(
+        launch(&again(), &[("e1", mon), ("e2", mon)]),
+        [("e1".to_string(), false), ("e2".to_string(), true)]
+    );
+    // Retried, then failed again.
+    assert_eq!(launch(&again(), &[("e1", tue)]), [("e1".to_string(), true)]);
+    // Signing out drops what was remembered.
+    svc.handle("Disconnect", &[]).unwrap();
+    assert!(!relay.stored.lock().unwrap().contains_key("reported-failed"));
+}
+
+#[test]
 fn insights_from_both_services() {
     let (f, relay, svc) = setup();
     relay.posts.lock().unwrap().get_mut("p1").unwrap()["promotions"] =

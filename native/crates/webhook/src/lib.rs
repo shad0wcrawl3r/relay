@@ -129,7 +129,8 @@ fn local(u: &url::Url) -> bool {
 
 /// The events a hook sends for one event from Relay. Buffer's plugin reports
 /// failures as `{"all": [...], "new": [...]}`: each new one is sent on its
-/// own, with only the fields templates document.
+/// own, with only the fields templates document. Ones an earlier launch
+/// already reported (`firstReport` false) aren't sent again.
 pub fn payloads(t: Trigger, data: Value) -> Vec<Value> {
     if t != Trigger::BufferFailed {
         return vec![data];
@@ -138,6 +139,7 @@ pub fn payloads(t: Trigger, data: Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|p| p["firstReport"] != false)
         .map(|p| {
             let service = p["channelService"].as_str().unwrap_or("");
             json!({"id": p["id"], "channel": channel_name(service), "service": service, "error": p["error"]})
@@ -470,6 +472,14 @@ mod tests {
         assert_eq!(got[0], json!({"id": "e1", "channel": "LinkedIn", "service": "linkedin", "error": "token expired"}));
         let (b, _) = body(&hook(Format::Text, ""), "buffer:failed", &got[1]).unwrap();
         assert_eq!(b, "A Buffer post failed on LinkedIn: token expired");
+    }
+
+    #[test]
+    fn failures_reported_in_an_earlier_launch_arent_sent_again() {
+        let row = |id: &str, first: bool| json!({"id": id, "channelService": "linkedin", "error": "x", "firstReport": first});
+        let got = payloads(Trigger::BufferFailed, json!({"new": [row("old", false), row("e1", true)]}));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["id"], "e1");
     }
 
     #[test]

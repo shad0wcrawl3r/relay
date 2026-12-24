@@ -27,6 +27,9 @@ const CALENDAR_MAX_PAGES: usize = 20;
 const INSIGHTS_TTL: SignedDuration = SignedDuration::from_hours(1);
 const MAX_CACHED_LISTS: usize = 60;
 const LINK_PAGES: usize = 2;
+/// Where the failures already announced are kept (IDs and due times only).
+const REPORTED_KEY: &str = "reported-failed";
+const MAX_REPORTED: usize = 1000;
 
 /// What the service needs from Relay.
 pub trait Host: Send + Sync {
@@ -219,6 +222,7 @@ impl BufferService {
     pub fn forget(&self) {
         *self.cache.lock().unwrap() = Some(json!({}));
         self.host.store("cache", None);
+        self.host.store(REPORTED_KEY, None);
         *self.failed.lock().unwrap() = Failed::default();
         self.calendar.lock().unwrap().clear();
         self.insights.lock().unwrap().clear();
@@ -889,7 +893,7 @@ impl BufferService {
     // --- failed posts (bufferwatch.go) ---------------------------------
 
     /// Finds failed posts in every organization; `new` lists the ones not
-    /// reported before.
+    /// reported since launch.
     pub fn check_failed(&self) -> Result<Value, Error> {
         let a = self.client.account()?;
         let mut all = vec![];
@@ -920,16 +924,42 @@ impl BufferService {
         Ok(json!({"all": all, "new": new}))
     }
 
-    /// One check of the watch: emits `buffer:failed` for new failures.
+    /// Sets `firstReport` on each row: false when an earlier launch already
+    /// announced that failure, so it isn't delivered outside Relay twice. A
+    /// retried post that fails again has another due time, so it counts.
+    fn mark_reported(&self, rows: &mut [Value]) {
+        let mut reported: Vec<String> = self
+            .host
+            .load(REPORTED_KEY)
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        for p in rows {
+            let key = format!("{} {}", s(p, "id"), s(p, "dueAt"));
+            let first = !reported.contains(&key);
+            p["firstReport"] = json!(first);
+            if first {
+                reported.push(key);
+            }
+        }
+        let old = reported.len().saturating_sub(MAX_REPORTED);
+        reported.drain(..old);
+        self.host
+            .store(REPORTED_KEY, Some(json!(reported).to_string().as_bytes()));
+    }
+
+    /// One check of the watch: emits `buffer:failed` for failures new since
+    /// launch.
     pub fn watch_once(&self) {
         if !self.client.connected() {
             return;
         }
         match self.check_failed() {
-            Ok(found) if found["new"].as_array().is_some_and(|n| !n.is_empty()) => {
-                self.host.emit("buffer:failed", found)
+            Ok(mut found) => {
+                if let Some(new) = found["new"].as_array_mut().filter(|n| !n.is_empty()) {
+                    self.mark_reported(new);
+                    self.host.emit("buffer:failed", found)
+                }
             }
-            Ok(_) => {}
             Err(e) => self
                 .host
                 .log("debug", &format!("failed-post check skipped: {e}")),
