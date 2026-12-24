@@ -123,6 +123,17 @@ impl Permission {
     }
 }
 
+/// Services of Relay's own optional plugins, each with the only plugin id
+/// that may claim it. These are installed from the index, so they aren't
+/// loaded before other plugins: without this, one that loads first could take
+/// a name and keep the real plugin (such as Leak check) from loading.
+pub const RESERVED_SERVICES: [(&str, &str); 4] = [
+    ("CalendarService", "relay.calendar"),
+    ("DiscordService", "relay.discord"),
+    ("LeakCheckService", "relay.leakcheck"),
+    ("WebhookService", "relay.webhook"),
+];
+
 /// Parse a version string of the form `X.Y.Z` where X, Y, Z are unsigned integers.
 /// Returns None if the string does not match exactly.
 pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
@@ -227,6 +238,9 @@ impl Manifest {
             }
             if !chars.all(|c| c.is_ascii_alphanumeric()) {
                 return Err(format!("bad service name {:?}", s));
+            }
+            if let Some((_, owner)) = RESERVED_SERVICES.iter().find(|(name, owner)| name == s && *owner != self.id) {
+                return Err(format!("{} can't serve {s}, it's reserved for {owner}", self.id));
             }
         }
         if !self.services.is_empty() && self.exec.is_none() && !self.legacy_core {

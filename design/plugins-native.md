@@ -60,7 +60,8 @@ that was dropped.)
 - `legacy_core`: **built-in plugins only.** Their services are served by
   relay-core until each is ported to Rust (`rust-for-new-code`). No handshake.
 - `services`: the method prefixes the plugin serves (`PlaneService` serves
-  `PlaneService.*`). No two plugins may serve the same one.
+  `PlaneService.*`). No two plugins may serve the same one, and those of
+  Relay's optional plugins are reserved for their ids (`RESERVED_SERVICES`).
 - `permissions`: any of `vault`, `secrets`, `ai`, `network`, `locked_data`,
   `logs`, `notify`.
 - `provides`: capabilities, for example `articles`.

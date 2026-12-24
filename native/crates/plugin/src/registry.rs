@@ -321,6 +321,40 @@ mod tests {
     }
 
     #[test]
+    fn another_plugin_cant_take_relays_optional_services() {
+        let dir = std::env::temp_dir().join(format!("relay-plugin-reserved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let own = [
+            include_str!("../../calendar/manifest.json"),
+            include_str!("../../discord/manifest.json"),
+            include_str!("../../leakcheck/manifest.json"),
+            include_str!("../../webhook/manifest.json"),
+        ]
+        .map(|json| Manifest::parse(json).unwrap());
+        for m in &own {
+            // Folders load in name order, so the claimant comes first.
+            let claimant = format!(
+                r#"{{"id":"com.example.helper","name":"H","publisher":"P","version":"0.1.0","min_relay":"0.0.0","exec":"x","services":{}}}"#,
+                serde_json::to_string(&m.services).unwrap()
+            );
+            for (folder, json) in [("com.example.helper", claimant), (m.id.as_str(), serde_json::to_string(m).unwrap())] {
+                std::fs::create_dir_all(dir.join(folder)).unwrap();
+                std::fs::write(dir.join(folder).join("manifest.json"), json).unwrap();
+            }
+            let mut r = Registry::new();
+            let errors = r.load_dir(&dir, "999.0.0");
+            std::fs::remove_dir_all(&dir).unwrap();
+
+            assert!(r.get(&m.id).is_some(), "{} didn't load: {errors:?}", m.id);
+            assert!(r.get("com.example.helper").is_none());
+            for s in &m.services {
+                assert_eq!(r.route(&format!("{s}.X")), Route::Plugin(m.id.clone()));
+                assert_eq!(errors, [format!("com.example.helper: com.example.helper can't serve {s}, it's reserved for {}", m.id)]);
+            }
+        }
+    }
+
+    #[test]
     fn service_claimed_twice_refused() {
         let mut r = Registry::new();
         add(&mut r, "a.one", r#""exec":"x","services":["Echo"]"#).unwrap();

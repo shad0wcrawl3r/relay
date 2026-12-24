@@ -216,6 +216,11 @@ user's secrets, or sends private projects to a model.
   `relay-plugin/src/registry.rs`; a test compares it with `services.go`), and
   the bridge and the secret fields call relay-core directly, never through
   plugin routing.
+- The services of Relay's optional plugins (Calendar, Discord, Leak check,
+  Webhook) are reserved for their own plugin IDs (`RESERVED_SERVICES` in
+  `relay-plugin/src/manifest.rs`). Another plugin that claims one is refused,
+  at install and at load, so it can't keep the real one from loading (which
+  would turn the Leak check off).
 - Values are vault-encrypted in `plugin-data.json`; secrets, including the
   ones typed into a plugin's settings form, go to the keychain, and their
   names are recorded so clearing Relay's data removes them. Other settings
