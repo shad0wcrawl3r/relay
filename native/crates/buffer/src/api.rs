@@ -405,6 +405,9 @@ impl Client {
     }
 }
 
+/// How many posts one `post_metrics` call asks about.
+pub const MAX_METRICS_POSTS: usize = 50;
+
 /// Buffer refused metrics to this sign-in: only a personal key gets them.
 pub const ERR_NO_INSIGHTS: &str = "Buffer doesn't share post metrics with this sign-in";
 
@@ -436,7 +439,7 @@ impl Client {
         key: &str,
         ids: &[String],
     ) -> Result<serde_json::Map<String, Value>, Error> {
-        let ids = &ids[..ids.len().min(50)];
+        let ids = &ids[..ids.len().min(MAX_METRICS_POSTS)];
         let mut out = serde_json::Map::new();
         if ids.is_empty() {
             return Ok(out);

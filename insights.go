@@ -115,8 +115,7 @@ func (s *BufferService) Insights(ctx context.Context, postID string, refresh boo
 func (s *BufferService) metrics(ctx context.Context, postID string, ids []string, refresh bool) (map[string]buffer.PostMetrics, error) {
 	c := &s.insights
 	c.mu.Lock()
-	if !refresh && time.Since(c.at[postID]) < insightsTTL {
-		m := c.byID[postID]
+	if m := c.byID[postID]; !refresh && time.Since(c.at[postID]) < insightsTTL && covers(m, ids) {
 		c.mu.Unlock()
 		return m, nil
 	}
@@ -134,6 +133,17 @@ func (s *BufferService) metrics(ctx context.Context, postID string, ids []string
 	c.byID[postID], c.at[postID] = m, time.Now()
 	c.mu.Unlock()
 	return m, nil
+}
+
+// covers reports whether cached metrics answer for ids. A promotion made
+// since they were fetched isn't in them, and would show as deleted.
+func covers(m map[string]buffer.PostMetrics, ids []string) bool {
+	for _, id := range ids[:min(len(ids), buffer.MaxMetricsPosts)] {
+		if _, ok := m[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // dropInsights forgets cached metrics, after the key changes or sign-out.

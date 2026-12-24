@@ -344,6 +344,34 @@ fn insights_from_both_services() {
 }
 
 #[test]
+fn a_promotion_made_after_insights_is_not_shown_as_deleted() {
+    let (f, relay, svc) = setup();
+    relay.posts.lock().unwrap().get_mut("p1").unwrap()["promotions"] = json!([{"bufferId": "b1"}]);
+    let row = |id: &str| json!({"id": id, "metrics": [], "metricsUpdatedAt": null});
+    f.state.lock().unwrap().api_replies.extend([
+        ok_data(json!({"p0": row("b1")})),
+        ok_data(json!({"createPost": {"post": {"id": "b2"}}})),
+        ok_data(json!({"p0": row("b1"), "p1": row("b2")})),
+    ]);
+    let insights = || {
+        svc.handle("Insights", &[json!("p1"), json!(false)])
+            .unwrap()
+    };
+    insights();
+    svc.handle(
+        "Promote",
+        &[json!({"postId": "p1", "channelId": "c1", "text": "Hello readers", "timing": "queue"})],
+    )
+    .unwrap();
+    let i = insights();
+    assert_eq!(i["promotions"][1]["bufferId"], "b2");
+    assert_eq!(i["promotions"][1]["found"], true);
+    // The new answer is cached.
+    insights();
+    assert_eq!(f.state.lock().unwrap().api.len(), 3);
+}
+
+#[test]
 fn a_linked_post_is_not_linked_twice() {
     let (_f, relay, svc) = setup();
     relay.posts.lock().unwrap().get_mut("p1").unwrap()["promotions"] =

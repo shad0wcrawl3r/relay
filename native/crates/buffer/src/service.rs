@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
 
-use crate::api::{ERR_NO_INSIGHTS, Timing};
+use crate::api::{ERR_NO_INSIGHTS, MAX_METRICS_POSTS, Timing};
 use crate::client::{Client, DEFAULT_CLIENT_ID, Error, REDIRECT_URI, SCOPE};
 
 /// The note dev builds add to every post, so test posts are recognisable.
@@ -1038,6 +1038,8 @@ impl BufferService {
         if !refresh
             && let Some((at, m)) = self.insights.lock().unwrap().get(post_id)
             && now.duration_since(*at) < INSIGHTS_TTL
+            // A promotion made since isn't in them, and would show as deleted.
+            && ids.iter().take(MAX_METRICS_POSTS).all(|id| m.contains_key(id))
         {
             return Ok(m.clone());
         }

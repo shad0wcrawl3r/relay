@@ -189,7 +189,8 @@ OAuth sign-in.
 - A refused key reports `ErrBadKey`; it never triggers the sign-out that a 401
   on the OAuth token does (`TestBadInsightsKeyKeepsSignIn`).
 - Metrics are cached for an hour and fetched only when the user opens a post's
-  insights, so viewing them can't spend the Buffer rate limit.
+  insights (again within the hour only if it has gained a promotion, or on
+  refresh), so viewing them can't spend the Buffer rate limit.
 - Linking a Buffer post to an article (`promotionlink.go`) reads up to two
   pages of recent sent and scheduled posts per organization, only when the
   user opens the picker. The post text goes to the UI only; the article file
