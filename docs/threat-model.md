@@ -214,6 +214,11 @@ OAuth sign-in.
   host per user. It holds terminal output, each shell's working directory and
   the UI's tab layout in memory only (so a UI crash loses nothing), never on
   disk, and logs none of it. It ends with Relay's quit.
+- Clipboard text is untrusted: a web page can put any bytes there. When the
+  program asks for bracketed paste, the native terminal removes ESC and Ctrl-C
+  from the pasted text, so it can't end the paste early and have the rest run
+  as typed input. A program without bracketed paste gets the text as is, and
+  each line end acts as Enter.
 - **Known gap:** the WebSocket accept skips the Origin check
   (`InsecureSkipVerify`). The token is the only gate today; checking the
   webview's origin as well would add a second one. Tracked as a follow-up.
