@@ -59,3 +59,43 @@ func TestIdeaLinksPersistEncrypted(t *testing.T) {
 		t.Errorf("not readable through the vault: %v", err)
 	}
 }
+
+func TestIdeaLinksHidePrivate(t *testing.T) {
+	keyring.MockInit()
+	vault.Reset()
+	host, _, _ := lockedHost(t)
+	s := &BufferService{plane: host.plane, links: newIdeaLinks(filepath.Join(t.TempDir(), "links.json"))}
+	saved := []IdeaLink{
+		{IdeaID: "open", ProjectID: "p2", ItemID: "w1", Key: "WEB-1"},
+		{IdeaID: "project", ProjectID: "p1", ItemID: "e1", Key: "ENG-1"},
+		{IdeaID: "module", ProjectID: "p2", ItemID: "w2", Key: "WEB-2"},
+		{IdeaID: "gone-project", ProjectID: "p9", ItemID: "x1", Key: "OLD-1"},
+		{IdeaID: "gone-item", ProjectID: "p2", ItemID: "w9", Key: "WEB-9"},
+	}
+	for _, link := range saved {
+		if err := s.links.add(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() {
+		t.Helper()
+		got := s.IdeaLinks()
+		if len(got) != len(saved) || got["open"] != saved[0] {
+			t.Fatalf("links = %+v", got)
+		}
+		for _, link := range saved[1:] {
+			if got[link.IdeaID] != (IdeaLink{IdeaID: link.IdeaID}) {
+				t.Errorf("%s not blanked: %+v", link.IdeaID, got[link.IdeaID])
+			}
+			_, err := s.IdeaToItem(t.Context(), IdeaToItemInput{IdeaID: link.IdeaID, ProjectID: "p2"})
+			if err == nil || err.Error() != "this idea is already in Plane" {
+				t.Errorf("%s: IdeaToItem error = %v", link.IdeaID, err)
+			}
+		}
+	}
+	check()
+	// Unlocking shows the board, but private items still take no part.
+	host.plane.locks.Unlock("project:ENG")
+	host.plane.locks.Unlock("module:m-secret")
+	check()
+}

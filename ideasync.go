@@ -170,8 +170,25 @@ func (s *PlaneService) shareable(projectID, itemID string) (plane.Project, plane
 }
 
 // IdeaLinks lists which ideas are tied to work items, keyed by idea ID.
+// A link into a project or module made private since is blanked (see visible).
 func (s *BufferService) IdeaLinks() map[string]IdeaLink {
-	return s.links.all()
+	links := s.links.all()
+	for id, link := range links {
+		links[id] = s.visible(link)
+	}
+	return links
+}
+
+// visible is what the UI may know of a saved link. Unless its item is
+// shareable now (which a private project or module, or one not in the last
+// sync, is not), only the idea's ID is left, to mark it as already in Plane.
+func (s *BufferService) visible(link IdeaLink) IdeaLink {
+	if s.plane != nil {
+		if _, _, err := s.plane.shareable(link.ProjectID, link.ItemID); err == nil {
+			return link
+		}
+	}
+	return IdeaLink{IdeaID: link.IdeaID}
 }
 
 // ItemToIdea saves a work item as a Buffer idea: its name as the title and
@@ -225,7 +242,10 @@ func (s *BufferService) IdeaToItem(ctx context.Context, in IdeaToItemInput) (pla
 		return plane.Item{}, err
 	}
 	if link, ok := s.links.forIdea(in.IdeaID); ok {
-		return plane.Item{}, fmt.Errorf("this idea is already %s", link.Key)
+		if key := s.visible(link).Key; key != "" {
+			return plane.Item{}, fmt.Errorf("this idea is already %s", key)
+		}
+		return plane.Item{}, errors.New("this idea is already in Plane")
 	}
 	if _, _, err := s.plane.shareable(in.ProjectID, ""); err != nil {
 		return plane.Item{}, err

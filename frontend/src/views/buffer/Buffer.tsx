@@ -398,7 +398,7 @@ function Ideas({ orgId, onWrite, goPost }: { orgId: string; onWrite: (text: stri
                   <div className="mt-auto flex flex-wrap gap-x-2 text-[11px] text-dim">
                     {i.createdAt > 0 && <span>{ago(new Date(i.createdAt > 1e12 ? i.createdAt : i.createdAt * 1000))}</span>}
                     {i.services.length > 0 && <span>· {i.services.map(serviceName).join(", ")}</span>}
-                    {links[i.id] && <span className="text-[#93c5fd]">· In Plane as {links[i.id].key}</span>}
+                    {links[i.id] && <span className="text-[#93c5fd]">· In Plane{links[i.id].key && ` as ${links[i.id].key}`}</span>}
                     <span className="ml-auto inline-flex items-center gap-2.5">
                       <button className="inline-flex items-center gap-1 text-dim hover:text-strong" onClick={openIdeasInBuffer} title="Edit or delete it in Buffer">
                         <ExternalLink className="size-3" /> Open in Buffer

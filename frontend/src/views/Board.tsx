@@ -569,7 +569,7 @@ function BufferColumn({ project, readOnly, openItem }: { project: Project; readO
                   disabled={link.projectId !== project.id}
                   onClick={() => openItem({ projectId: link.projectId, itemId: link.itemId })}
                 >
-                  In Plane as {link.key}
+                  {link.key ? `In Plane as ${link.key}` : "In Plane"}
                 </button>
               )}
             </div>

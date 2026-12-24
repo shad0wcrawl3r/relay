@@ -1,3 +1,4 @@
+import { Events } from "@wailsio/runtime";
 import { useEffect, useSyncExternalStore } from "react";
 import { BufferService, type BufferIdea, type BufferIdeaGroup, type IdeaLink } from "./api";
 import { errorMessage } from "./utils";
@@ -69,6 +70,17 @@ export async function loadMoreIdeas() {
     set({ loading: false });
   }
 }
+
+/**
+ * Reads the links again (no Buffer call). Go blanks those into projects or
+ * modules that are private now, so this runs whenever the board changes.
+ */
+async function reloadLinks() {
+  if (!state.loadedAt) return;
+  set({ links: await BufferService.IdeaLinks() });
+}
+
+Events.On("plane:snapshot", () => void reloadLinks().catch(() => set({ links: {} })));
 
 /** The organization the ideas were last loaded for, or "" before the first load. */
 export const ideasOrg = () => state.orgId;

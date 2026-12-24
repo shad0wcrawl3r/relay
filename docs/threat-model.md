@@ -114,6 +114,10 @@ logs, or sent to a cloud model.
   and nothing about it is cached.
 - Logs (`internal/logs`) stay in memory and never carry locked project data,
   prompts, article text or terminal output.
+- Links between Buffer ideas and work items are kept, but while a link's
+  project or module is private (unlocked or not), or its item isn't in the
+  last sync, the UI gets only the idea's ID: no key, project or item
+  (`ideasync.go`).
 - Remembered UI state stores IDs and choices only. Private boards are
   remembered for the session only.
 - The notification pane leaves item names out of errors that could name a
