@@ -391,3 +391,45 @@ func TestTextTypedWhileARequestIsOutSurvives(t *testing.T) {
 		t.Fatalf("saved devtoId %d, err %v", saved.DevtoID, err)
 	}
 }
+
+// The list keeps the devto-<n> row until the first open returns, so a
+// double-click opens it twice: both must land on one local post.
+func TestOpeningAnArticleTwiceImportsItOnce(t *testing.T) {
+	f := newFakeForem(t)
+	f.articles[7] = &devto.Article{ID: 7, Title: "Remote", BodyMarkdown: "body\n", URL: "https://dev.to/me/post-7"}
+	store, err := posts.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &PostService{store: store, remote: map[int]devto.Article{}}
+	if _, err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := make([]string, 8)
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := s.Get("devto-7")
+			if err != nil {
+				t.Error(err)
+			}
+			ids[i] = p.ID
+		}()
+	}
+	wg.Wait()
+	again, err := s.Get("devto-7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if id != again.ID {
+			t.Errorf("opened %q and %q for one article", id, again.ID)
+		}
+	}
+	if all, err := store.List(); err != nil || len(all) != 1 {
+		t.Fatalf("%d local posts, want 1 (%v)", len(all), err)
+	}
+}

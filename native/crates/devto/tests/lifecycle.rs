@@ -245,3 +245,24 @@ fn create_draft_only_makes_new_posts() {
     assert_eq!(s.store.get(&old.id).unwrap().body, "keep me", "the old post is untouched");
     assert!(relay_devto::ARTICLES.contains(&"CreateDraft"));
 }
+
+/// The list keeps the `devto-<n>` row until the first open returns, so a
+/// double-click opens it twice: both must land on one local post.
+#[test]
+fn opening_an_article_twice_imports_it_once() {
+    let f = fake();
+    let elsewhere = service(&f);
+    let p = draft(&elsewhere, "Remote", "body\n", "");
+    let dev = elsewhere.send(&p.id, false).unwrap()["post"]["devtoId"].as_i64().unwrap();
+    let remote = format!("devto-{dev}");
+
+    let s = service(&f);
+    s.sync().unwrap();
+    let ids: Vec<String> = std::thread::scope(|sc| {
+        let opens: Vec<_> = (0..8).map(|_| sc.spawn(|| s.get(&remote).unwrap().id)).collect();
+        opens.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    assert_eq!(s.get(&remote).unwrap().id, ids[0]);
+    assert_eq!(s.store.list().unwrap().len(), 1);
+}

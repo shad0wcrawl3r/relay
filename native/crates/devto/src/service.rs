@@ -215,10 +215,18 @@ impl PostService {
         }
     }
 
-    /// A post; a Dev.to-only article is imported into a local file first.
+    /// A post; a Dev.to-only article is imported into a local file first,
+    /// once: asking for it again returns that file.
     pub fn get(&self, id: &str) -> Result<Post, String> {
         let Some(dev) = id.strip_prefix(REMOTE_PREFIX) else { return self.store.get(id) };
         let dev: i64 = dev.parse().map_err(|_| format!("bad id {id:?}"))?;
+        // Held from the look for a local copy until the import is saved, so
+        // two opens of one row (a double-click) can't both import it.
+        let _g = self.writing();
+        // Newest first, should there already be more than one.
+        if let Some(p) = self.store.list()?.into_iter().find(|p| p.meta.devto_id == dev) {
+            return Ok(p);
+        }
         let a = self.remote().articles.get(&dev).cloned().ok_or("article not found; sync with Dev.to")?;
         let (body, level) = disclosure::remote_body(&a.body_markdown, &a.ai_disclosure_level);
         let mut p = Post { body, ..Default::default() };

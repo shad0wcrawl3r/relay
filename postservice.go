@@ -211,7 +211,8 @@ func (s *PostService) refresh(ctx context.Context) ([]devto.Article, error) {
 	return arts, err
 }
 
-// Get loads a post; a Dev.to-only article is imported into a local file first.
+// Get loads a post; a Dev.to-only article is imported into a local file first,
+// once: asking for it again returns that file.
 func (s *PostService) Get(id string) (posts.Post, error) {
 	if call := s.viaPlugin(); call != nil {
 		var p posts.Post
@@ -224,6 +225,20 @@ func (s *PostService) Get(id string) (posts.Post, error) {
 	devID, err := strconv.Atoi(strings.TrimPrefix(id, remotePrefix))
 	if err != nil {
 		return posts.Post{}, err
+	}
+	// Held from the look for a local copy until the import is saved, so two
+	// opens of one row (a double-click) can't both import it.
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	local, err := s.store.List()
+	if err != nil {
+		return posts.Post{}, err
+	}
+	// Newest first, should there already be more than one.
+	for _, p := range local {
+		if p.DevtoID == devID {
+			return p, nil
+		}
 	}
 	s.mu.Lock()
 	a, ok := s.remote[devID]
