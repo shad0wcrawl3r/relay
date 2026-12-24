@@ -168,6 +168,23 @@ pub fn editable_due(p: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// After a send some channels refused: leaves only those picked, and says
+/// which they are and why.
+fn pick_refused(picked: &mut BTreeSet<String>, rows: &[Value], channels: &[Value]) -> String {
+    picked.clear();
+    let mut why = Vec::new();
+    for r in rows.iter().filter(|r| !str_of(r, "error").is_empty()) {
+        let id = str_of(r, "channelId");
+        picked.insert(id.to_string());
+        let name = channels
+            .iter()
+            .find(|c| str_of(c, "id") == id)
+            .map_or_else(|| id.to_string(), |c| format!("{} · {}", channel_name(c), str_of(c, "service")));
+        why.push(format!("{name}: {}", str_of(r, "error")));
+    }
+    why.join("; ")
+}
+
 /// Characters as the composer counts them.
 pub fn char_count(text: &str) -> usize {
     text.trim().chars().count()
@@ -678,9 +695,13 @@ impl Relay {
                             };
                             this.toast(format!("{what} on {ok} channel{}", if ok == 1 { "" } else { "s" }), false, false, cx);
                         } else {
-                            // Keep the text, so the user can retry the rest.
-                            let first = str_of(failed[0], "error").to_string();
-                            this.toast(format!("{ok} sent, {} refused: {first}", failed.len()), true, false, cx);
+                            // Keep the text, and pick only the channels that
+                            // refused it, so a retry can't post twice.
+                            if let Some(v) = this.buffer.as_mut() {
+                                let channels = v.overview.as_ref().map(|o| arr(o, "channels")).unwrap_or_default();
+                                let why = pick_refused(&mut v.picked, &rows, &channels);
+                                this.toast(format!("{ok} sent, {} refused. {why}", failed.len()), true, false, cx);
+                            }
                         }
                         this.buffer_list(false, cx);
                     }
@@ -1132,6 +1153,23 @@ mod tests {
         assert_eq!(editable_due(&json!({"status": "draft", "dueAt": "2026-12-14T09:00:00Z"})), "");
         assert_eq!(editable_due(&json!({"status": "scheduled", "dueAt": "bad"})), "");
         assert_eq!(editable_due(&json!({"status": "scheduled", "dueAt": "2026-12-14T09:00:00Z"})).len(), 16);
+    }
+
+    #[test]
+    fn a_retry_goes_only_to_the_channels_that_refused() {
+        let channels = vec![
+            json!({"id": "li", "displayName": "Me", "service": "linkedin"}),
+            json!({"id": "ma", "name": "me", "service": "mastodon"}),
+        ];
+        let rows = vec![
+            json!({"channelId": "li", "postId": "p1", "error": ""}),
+            json!({"channelId": "ma", "postId": "", "error": "too long"}),
+            json!({"channelId": "gone", "postId": "", "error": "not found"}),
+        ];
+        let mut picked: BTreeSet<String> = ["li", "ma", "gone"].map(String::from).into();
+        let why = pick_refused(&mut picked, &rows, &channels);
+        assert_eq!(picked, ["gone", "ma"].map(String::from).into());
+        assert_eq!(why, "me · mastodon: too long; gone: not found");
     }
 
     #[test]
