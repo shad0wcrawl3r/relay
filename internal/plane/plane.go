@@ -311,7 +311,7 @@ func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {
 		g.Go(func() error {
 			p, err := c.syncProject(gctx, rp, force)
 			if err != nil {
-				return fmt.Errorf("%s: %w", rp.Identifier, err)
+				return syncError(rp.Identifier, err)
 			}
 			outMu.Lock()
 			out = append(out, p)
@@ -344,7 +344,26 @@ func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {
 	return snap, nil
 }
 
+// publicError is err as it may be logged or shown for a sync: the status
+// without Plane's response, which can name projects and quote their content.
+func publicError(err error) error {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Body != "" {
+		return &APIError{Status: apiErr.Status}
+	}
+	return err
+}
+
+// syncError is a project's sync failure, naming it only if it can't be locked.
+func syncError(identifier string, err error) error {
+	if Lockable(ProjectKey(identifier)) {
+		return publicError(err)
+	}
+	return fmt.Errorf("%s: %w", identifier, publicError(err))
+}
+
 func (c *Client) fail(snap Snapshot, err error) (Snapshot, error) {
+	err = publicError(err)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if errors.Is(err, ErrNotConnected) {

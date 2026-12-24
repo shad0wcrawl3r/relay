@@ -31,7 +31,7 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("plane: %d %s", e.Status, e.Body)
+	return strings.TrimSpace(fmt.Sprintf("plane: %d %s", e.Status, e.Body))
 }
 
 // resolve maps a workspace-relative path to a URL; paths starting with

@@ -57,6 +57,18 @@ pub fn api_error(status: u16, body: &str) -> String {
     format!("plane: {status} {cut}")
 }
 
+/// An error as it may be logged or shown for a sync: the status without
+/// Plane's response, which can name projects and quote their content.
+pub fn public_error(e: &str) -> String {
+    if e.starts_with("plane: bad reply") {
+        return "plane: bad reply".into();
+    }
+    match e.strip_prefix("plane: ").and_then(|r| r.split(' ').next()).and_then(|s| s.parse::<u16>().ok()) {
+        Some(status) => format!("plane: {status}"),
+        None => e.to_string(),
+    }
+}
+
 impl Api {
     pub fn new(auth: Arc<Auth>, host: Arc<dyn Host>) -> Api {
         Api { auth, host, agent: crate::auth::agent(), bucket: Bucket::new(40, Duration::from_secs(1)), retry_wait: Duration::from_secs(5) }

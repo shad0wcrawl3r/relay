@@ -11,7 +11,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use crate::api::Api;
+use crate::locks::project_key;
+use crate::api::{Api, public_error};
 use crate::auth::{Auth, ERR_NOT_CONNECTED};
 use crate::checklist;
 use crate::config;
@@ -364,7 +365,7 @@ impl Client {
                             i
                         };
                         let Some(rp) = live.get(i) else { return };
-                        let r = self.sync_project(rp, force).map_err(|e| format!("{}: {e}", rp.identifier));
+                        let r = self.sync_project(rp, force).map_err(|e| self.sync_error(&rp.identifier, &e));
                         let failed = r.is_err();
                         results.lock().unwrap().push(r);
                         if failed {
@@ -402,7 +403,16 @@ impl Client {
         (snap, None)
     }
 
+    /// A project's sync failure, naming it only if it can't be locked.
+    fn sync_error(&self, identifier: &str, e: &str) -> String {
+        let e = public_error(e);
+        let key = project_key(identifier);
+        let lockable = self.host.lock_state().map_or(true, |s| s.lockable.contains(&key));
+        if lockable { e } else { format!("{identifier}: {e}") }
+    }
+
     fn fail(&self, mut snap: Snapshot, err: String) -> (Snapshot, Option<String>) {
+        let err = public_error(&err);
         if err.starts_with(ERR_NOT_CONNECTED) {
             snap.connected = false;
         }

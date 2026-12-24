@@ -134,6 +134,19 @@ fn a_failed_sync_keeps_the_last_good_board() {
 }
 
 #[test]
+fn a_failed_sync_says_neither_a_private_name_nor_plane_s_reply() {
+    for (lockable, want) in [(vec!["project:ENG"], "plane: 500"), (vec![], "ENG: plane: 500")] {
+        let (f, relay, svc) = setup();
+        relay.set_lockable(&lockable);
+        f.once("GET /api/v1/workspaces/acme/projects/p1/work-items/", 500, json!({"detail": "Salary bands exploded"}));
+        let snap = call(&svc, "SyncNow", vec![]).unwrap();
+        assert_eq!(snap["error"], want);
+        let logs = relay.logs.lock().unwrap().join("\n");
+        assert!(logs.contains(want) && !logs.contains("Salary"), "{logs}");
+    }
+}
+
+#[test]
 fn locked_projects_never_reach_the_ui() {
     let (f, relay, svc) = setup();
     relay.set_lockable(&["project:ENG", "module:m1"]);
