@@ -212,6 +212,11 @@ user's secrets, or sends private projects to a model.
 - No plugin may claim the name of a relay-core service (`CORE_SERVICES` in
   `relay-plugin/src/registry.rs`; a test compares it with `services.go`), and
   the bridge and the secret fields call relay-core directly, never through
+- Events go only to plugins that list them in `listens`. Plane's events carry
+  the board, so an installed plugin also needs `locked_data` to get them
+  (`may_hear`, `native/src/plugins.rs`). Installing and Settings → Plugins say
+  in words what a plugin hears and which other plugins it uses (`requires`),
+  since neither is a permission.
   plugin routing.
   (`design/plugins-native.md` §5b). The provider exposes a fixed list of
   methods: the Dev.to plugin's `articles` lets Buffer read posts and record

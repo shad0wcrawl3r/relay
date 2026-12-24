@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use gpui::{Animation, AnimationExt, ClickEvent, Context, SharedString, div, ease_out_quint, prelude::*, px, rgb};
 use relay_plugin::index::{self, Entry, Index};
-use relay_plugin::manifest::Permission;
+use relay_plugin::manifest::{Manifest, Permission};
 
 use crate::Relay;
 use crate::plugins;
@@ -59,6 +59,28 @@ pub fn permission_text(p: Permission) -> &'static str {
         Permission::Notify => "Show notices",
         Permission::Calendar => "Read and change your Mac's calendars (macOS asks you first)",
     }
+}
+
+/// What a plugin gets through the events it listens for and the other
+/// plugins it uses, which no permission covers, in the user's words.
+pub fn reach_text(m: &Manifest) -> Vec<String> {
+    let locked = m.permissions.contains(&Permission::LockedData);
+    let events = m.listens.iter().map(|e| match e.as_str() {
+        "devto:draft" => "Hear when a draft is sent to Dev.to (title, tags, links)".to_string(),
+        "devto:published" => "Hear when an article is published (title, tags, links)".to_string(),
+        "devto:milestone" => "Hear when an article passes a views milestone".to_string(),
+        "buffer:failed" => "Hear when a Buffer post fails (channel and error)".to_string(),
+        e if e.starts_with("plane:") && locked => "Receive your Plane board on every sync, private projects included while unlocked".to_string(),
+        e if e.starts_with("plane:") => format!("Asks for “{e}”, which Relay won't send it without the locked projects permission"),
+        e => format!("Receive “{e}” events"),
+    });
+    let uses = m.requires.iter().map(|r| match r.capability.as_str() {
+        "articles" => "Read all your posts, their text included, and note promotions on them".to_string(),
+        "plane-items" => "List your Plane items' keys and titles (never private projects)".to_string(),
+        "buffer-planning" => "Read and edit the Buffer planning board".to_string(),
+        c => format!("Use another plugin's “{c}”"),
+    });
+    events.chain(uses).collect()
 }
 
 #[derive(Default)]
@@ -291,10 +313,11 @@ impl Relay {
             if self.store.confirm.as_deref() == Some(id.as_str()) {
                 let mut perms: Vec<Permission> = m.permissions.clone();
                 perms.sort_by_key(|p| p.as_str());
-                let list = if perms.is_empty() {
+                let lines: Vec<String> = perms.into_iter().map(|p| permission_text(p).to_string()).chain(reach_text(m)).collect();
+                let list = if lines.is_empty() {
                     div().text_size(px(13.)).text_color(rgb(t::TEXT_MUTED)).child("It asks for no permissions.")
                 } else {
-                    div().flex().flex_col().gap(px(4.)).children(perms.into_iter().map(|p| div().text_size(px(13.)).text_color(rgb(t::TEXT_MUTED)).child(format!("• {}", permission_text(p)))))
+                    div().flex().flex_col().gap(px(4.)).children(lines.into_iter().map(|l| div().text_size(px(13.)).text_color(rgb(t::TEXT_MUTED)).child(format!("• {l}"))))
                 };
                 let go = id.clone();
                 row = row.child(
@@ -378,6 +401,17 @@ mod tests {
         for p in [Permission::Vault, Permission::Secrets, Permission::Ai, Permission::Network, Permission::LockedData, Permission::Logs, Permission::Notify, Permission::Calendar] {
             assert!(!permission_text(p).is_empty());
         }
+    }
+
+    #[test]
+    fn events_and_capabilities_are_said_at_install() {
+        let m = Manifest::parse(
+            r#"{"id":"acme.x","name":"X","publisher":"Acme","version":"1.0.0","min_relay":"0.0.0","exec":"x",
+                "listens":["plane:snapshot","odd:one"],"requires":[{"capability":"articles"}]}"#,
+        )
+        .unwrap();
+        let text = reach_text(&m).join("\n");
+        assert!(text.contains("won't send it") && text.contains("“odd:one”") && text.contains("their text included"), "{text}");
     }
 
     // The fetch path end to end, against a throwaway index on disk (debug

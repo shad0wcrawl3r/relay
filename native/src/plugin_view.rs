@@ -442,7 +442,13 @@ impl Relay {
             };
             let mut perms: Vec<&str> = m.permissions.iter().map(|p| p.as_str()).collect();
             perms.sort();
-            let can = if perms.is_empty() { "No permissions.".to_string() } else { format!("Can use: {}", perms.join(", ")) };
+            let mut can = if perms.is_empty() { "No permissions.".to_string() } else { format!("Can use: {}", perms.join(", ")) };
+            if installed {
+                for line in crate::plugin_store::reach_text(m) {
+                    can.push_str("\n• ");
+                    can.push_str(&line);
+                }
+            }
             let id = m.id.clone();
             let switch = toggle(SharedString::from(format!("plugin-toggle-{}", m.id)), !user_off, self.plugin_state.is_some())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_plugin(&id, cx)));

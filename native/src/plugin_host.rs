@@ -550,7 +550,7 @@ impl Relay {
                         live()
                             .iter()
                             .filter(|(id, _)| **id != from)
-                            .filter(|(id, _)| reg.get(id).is_some_and(|p| p.manifest.listens.contains(&name)))
+                            .filter(|(id, _)| reg.get(id).is_some_and(|p| plugins::may_hear(&p.manifest, p.builtin, &name)))
                             .map(|(_, p)| p.call(EVENT_METHOD, vec![json!(name), data.clone()]))
                             .collect::<Vec<_>>()
                     })

@@ -112,6 +112,12 @@ pub fn valid(s: &Setting, v: &Value) -> bool {
     }
 }
 
+/// Whether a plugin is handed an event: it listens for it, and for Plane's
+/// events (which carry the board) an installed one also needs `locked_data`.
+pub fn may_hear(m: &Manifest, builtin: bool, event: &str) -> bool {
+    m.listens.iter().any(|e| e == event) && (builtin || !event.starts_with("plane:") || m.permissions.contains(&Permission::LockedData))
+}
+
 /// Whether a plugin may hold Plane data, so its prompts count as Plane
 /// content (relay-core then keeps private projects to a private provider):
 /// it may read locked data, listens to Plane's events, or needs something
@@ -325,12 +331,6 @@ mod tests {
     }
     use super::*;
 
-    #[test]
-    fn plane_is_served_by_its_plugin() {
-        assert!(exec_serves(catalog(), "PlaneService"));
-        assert!(exec_serves(catalog(), "ShipLogService"));
-        assert!(exec_serves(catalog(), "PostService"));
-        assert!(!exec_serves(catalog(), "SettingsService"));
     /// Every service relay-core registers is either the core's or claimed by
     /// a built-in, so no installed plugin can take one over.
     #[test]
@@ -350,6 +350,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn plane_is_served_by_its_plugin() {
+        assert!(exec_serves(catalog(), "PlaneService"));
+        assert!(exec_serves(catalog(), "ShipLogService"));
+        assert!(exec_serves(catalog(), "PostService"));
+        assert!(!exec_serves(catalog(), "SettingsService"));
         assert!(!exec_serves(catalog(), "TerminalService"), "no plugin claims it");
     }
 
@@ -389,6 +395,21 @@ mod tests {
         assert_eq!(got["mode"], "a");
         assert_eq!(got["loud"], true);
         assert!(!got.contains_key("token"));
+    }
+
+    #[test]
+    fn plane_events_need_locked_data() {
+        let m = |extra: &str| {
+            Manifest::parse(&format!(
+                r#"{{"id":"acme.x","name":"X","publisher":"Acme","version":"1.0.0","min_relay":"0.0.0","exec":"x","listens":["plane:snapshot","devto:draft"]{extra}}}"#
+            ))
+            .unwrap()
+        };
+        assert!(!may_hear(&m(""), false, "plane:snapshot"));
+        assert!(may_hear(&m(""), false, "devto:draft"));
+        assert!(!may_hear(&m(""), false, "buffer:failed"), "not listened to");
+        assert!(may_hear(&m(r#","permissions":["locked_data"]"#), false, "plane:snapshot"));
+        assert!(may_hear(&m(""), true, "plane:snapshot"), "built-ins ship with Relay");
     }
 
     #[test]
