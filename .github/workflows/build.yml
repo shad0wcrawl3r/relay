@@ -72,7 +72,7 @@ jobs:
 
       - name: Lint the frontend
         if: runner.os == 'Linux'
-        run: npm ci && npm run lint
+        run: npm ci && npm run lint && npm test
         working-directory: frontend
 
       - name: Build

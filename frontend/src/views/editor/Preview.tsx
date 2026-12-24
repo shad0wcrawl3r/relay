@@ -1,8 +1,8 @@
 import { useMemo } from "react";
 import { Browser } from "@wailsio/runtime";
-import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { ImageIcon } from "lucide-react";
+import { cleanPreviewHTML } from "@/lib/sanitize";
 import { PLACEHOLDER_RE } from "./highlight";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -18,7 +18,7 @@ function render(md: string): string {
   });
   // Liquid tags ({% embed %}) render on Dev.to only; show them as a note.
   const withEmbeds = withFigures.replace(/\{%\s*(\w+)\s+([^%]*?)\s*%\}/g, (_m, tag, arg) => `\n\n<p class="embed-note">${esc(tag)} · ${esc(arg)}</p>\n\n`);
-  return DOMPurify.sanitize(marked.parse(withEmbeds, { async: false, gfm: true }) as string);
+  return cleanPreviewHTML(marked.parse(withEmbeds, { async: false, gfm: true }) as string);
 }
 
 export function Preview({ title, tags, body }: { title: string; tags: string[]; body: string }) {

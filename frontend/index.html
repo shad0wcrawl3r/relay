@@ -2,6 +2,10 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
+    <!-- No forms, frames or plug-ins, and no plain-http images. Plane's remote
+         images are removed before rendering (lib/sanitize.ts); https stays
+         allowed for Buffer avatars and media and the article preview. -->
+    <meta http-equiv="Content-Security-Policy" content="img-src 'self' data: https:; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/relay.svg" />
     <title>Relay</title>

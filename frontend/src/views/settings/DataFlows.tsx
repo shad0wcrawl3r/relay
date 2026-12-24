@@ -16,7 +16,7 @@ const FLOWS: { what: string; where: string }[] = [
   },
   {
     what: "Plane",
-    where: "Relay reads your boards and writes back only the changes you make. Its offline copy is encrypted and read-only until the first live sync.",
+    where: "Relay reads your boards and writes back only the changes you make. Its offline copy is encrypted and read-only until the first live sync. Images in descriptions and comments aren't loaded.",
   },
   {
     what: "Dev.to",

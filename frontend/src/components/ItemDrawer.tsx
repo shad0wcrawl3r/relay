@@ -7,6 +7,7 @@ import type { Activity, Comment, ItemDetail, Project } from "@/lib/api";
 import { PlaneService } from "@/lib/api";
 import { usePlane } from "@/lib/store";
 import { findState, isOverdue, norm, planeURL, PRIORITIES, priorityLabel, stateById, stateColor } from "@/lib/plane";
+import { cleanPlaneHTML } from "@/lib/sanitize";
 import { ago, isoDate, shortDate } from "@/lib/time";
 import { cn, errorMessage } from "@/lib/utils";
 import { Dot, ExperimentalBadge, Kbd, PriorityIcon, PrivateLock, ProjectGlyph } from "@/components/bits";
@@ -19,7 +20,7 @@ import { shelveState } from "@/views/Attention";
 
 /** Sanitise Plane HTML and promote "Verdict · …" lines to the verdict pill. */
 function renderHTML(html: string): string {
-  const clean = DOMPurify.sanitize(html || "", { USE_PROFILES: { html: true } });
+  const clean = cleanPlaneHTML(html || "");
   const doc = new DOMParser().parseFromString(`<div>${clean}</div>`, "text/html");
   doc.querySelectorAll("p, li, strong").forEach((el) => {
     if (/^\s*verdict\b/i.test(el.textContent ?? "") && (el.textContent ?? "").length < 80) el.classList.add("verdict");

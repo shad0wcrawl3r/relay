@@ -141,6 +141,25 @@ or text from the UI used to smuggle content into a prompt.
   plain text in `config.toml` (`[ai] PROMPTS`), like other settings, and are
   never logged.
 
+### HTML written by other people
+
+**Threat:** someone who can write to the Plane workspace uses a description or
+comment to cover or restyle the app, ask for a password, or load a tracking
+image that reveals the user's IP address and when they read it.
+
+- The webview cleans Plane HTML against an allowlist of text markup
+  (`frontend/src/lib/sanitize.ts`): no scripts, styles, classes, forms or
+  inputs (Relay adds the checklist boxes afterwards). Images that aren't
+  inline `data:` are replaced by their description and never requested. The
+  native app draws its own view and never fetches them either
+  (`native/src/html.rs`).
+- The editor's preview of the user's own article drops styles, forms and
+  other classes too, but **does load its images**, so an image host sees the
+  user preview it.
+- The page's Content-Security-Policy (`frontend/index.html`) refuses form
+  submissions, frames, plug-ins and plain-http images. It allows https images
+  (Buffer avatars and media, the preview), so it is not what stops Plane's.
+
 ### Publishing and promotion
 
 **Threat:** a bug, a replayed click or a compromised UI publishes something

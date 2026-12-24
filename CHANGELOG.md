@@ -31,6 +31,7 @@ that heading to the new version.
 - Leak check no longer crashes on some Unicode text.
 - A plugin from the index no longer runs if what it asks to use was changed on disk after you installed it.
 - A web page or another program can no longer interrupt a Plane sign-in by opening its local address.
+- Security: Plane descriptions and comments can no longer restyle Relay, show a form or load images from the internet (images show as their description).
 
 ## 0.1.4 — 2026-11-13
 
