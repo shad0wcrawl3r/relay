@@ -384,6 +384,10 @@ user's secrets, or sends private projects to a model.
 - Builds are not code-signed by Apple or Microsoft (that costs money). The
   download page documents how to open them, and the signed `SHA256SUMS` is
   how to tell a download is CI's.
+- The updater (`updater.go`, `releasesig.go`) has the release public key built
+  in. It installs only when `SHA256SUMS.minisig` verifies, its trusted comment
+  names the version being installed, and the download matches the list; a
+  release missing any of these is refused.
   Signed build provenance and an SBOM are planned.
 
 ## Out of scope
@@ -400,7 +404,4 @@ user's secrets, or sends private projects to a model.
 - Fuzz the parsers that read outside input: OAuth state, disclosure lines, the
   changelog, service responses.
 - Signed build provenance and an SBOM for each release.
-- The updater (`updater.go`) checks a download against `SHA256SUMS` but not
-  yet `SHA256SUMS.minisig`, so a replaced release asset list would still be
-  believed. Verify the signature there.
 - Code signing on macOS and Windows (paid; not planned).

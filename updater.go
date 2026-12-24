@@ -19,7 +19,8 @@ import (
 )
 
 // Self-update: download the new release's file for this platform, check it
-// against the release's SHA256SUMS, then hand over to a small script that
+// against the release's SHA256SUMS, once that list's signature
+// (SHA256SUMS.minisig, releasesig.go) verifies, then hand over to a small script that
 // waits for Relay to quit, puts the new version in place and starts it.
 //
 //   - Windows, installed: runs the NSIS installer silently into the same
@@ -28,8 +29,8 @@ import (
 //   - macOS: replaces the .app bundle.
 //
 // Linux isn't covered yet (.deb needs root; the tarball has no fixed place),
-// so it gets the release page instead. Builds aren't signed: the checksum
-// guards against a broken or truncated download, not a hostile GitHub.
+// so it gets the release page instead. Builds aren't code-signed: the signed
+// checksum list is what stands against replaced release files.
 
 const maxUpdateBytes = 500 << 20
 
@@ -138,26 +139,13 @@ func (s *UpdateService) Install(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sums, ok := assets["SHA256SUMS"]
-	if !ok || plan.asset.URL == "" {
-		return errors.New("this release has no file for this system")
-	}
 	dir, err := os.MkdirTemp("", "relay-update-")
 	if err != nil {
 		return err
 	}
 	log.Notice("downloading update", "version", last.Latest, "file", plan.asset.Name)
-	file := filepath.Join(dir, plan.asset.Name)
-	if err := s.download(ctx, plan.asset, file, true); err != nil {
-		os.RemoveAll(dir)
-		return err
-	}
-	sumsFile := filepath.Join(dir, "SHA256SUMS")
-	if err := s.download(ctx, sums, sumsFile, false); err != nil {
-		os.RemoveAll(dir)
-		return err
-	}
-	if err := verifySum(file, sumsFile, plan.asset.Name); err != nil {
+	file, err := s.fetchVerified(ctx, assets, plan.asset, last.Latest, dir)
+	if err != nil {
 		os.RemoveAll(dir)
 		log.Warn("update rejected", "err", err)
 		return err
@@ -170,6 +158,39 @@ func (s *UpdateService) Install(ctx context.Context) error {
 	// Let the reply reach the frontend first.
 	time.AfterFunc(300*time.Millisecond, quit)
 	return nil
+}
+
+// fetchVerified downloads asset into dir and returns its path, only when the
+// release's checksum list is signed for version and the file matches it.
+// Anything missing refuses the update.
+func (s *UpdateService) fetchVerified(ctx context.Context, assets map[string]ghAsset, asset ghAsset, version, dir string) (string, error) {
+	sums, haveSums := assets["SHA256SUMS"]
+	sig, haveSig := assets["SHA256SUMS.minisig"]
+	if asset.URL == "" {
+		return "", errors.New("this release has no file for this system")
+	}
+	if !haveSums || !haveSig {
+		return "", errors.New("this release has no signed checksum list; nothing was installed")
+	}
+	file := filepath.Join(dir, asset.Name)
+	sumsFile, sigFile := filepath.Join(dir, "SHA256SUMS"), filepath.Join(dir, "SHA256SUMS.minisig")
+	// The list first: there's no use downloading the rest if it's refused.
+	if err := s.download(ctx, sums, sumsFile, false); err != nil {
+		return "", err
+	}
+	if err := s.download(ctx, sig, sigFile, false); err != nil {
+		return "", err
+	}
+	if err := verifyRelease(sumsFile, sigFile, version); err != nil {
+		return "", err
+	}
+	if err := s.download(ctx, asset, file, true); err != nil {
+		return "", err
+	}
+	if err := verifySum(file, sumsFile, asset.Name); err != nil {
+		return "", err
+	}
+	return file, nil
 }
 
 func (s *UpdateService) download(ctx context.Context, a ghAsset, dest string, progress bool) error {
