@@ -112,6 +112,10 @@ logs, or sent to a cloud model.
   "no modules" (`internal/plane/plane.go`, `relay-plane`'s `client.rs`).
   Without a module lock, a module whose items couldn't be read isn't listed
   and nothing about it is cached.
+- A project with a lockable module never reuses kept module membership: every
+  sync, and every item opened, reads it again (items are listed first), and
+  an opened item that turns out to be in a locked module is refused. What
+  joins a locked module between two syncs stays on the board until the next.
 - Logs (`internal/logs`) stay in memory and never carry locked project data,
   prompts, article text or terminal output.
 - Links between Buffer ideas and work items are kept, but while a link's

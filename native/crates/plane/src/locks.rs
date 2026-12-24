@@ -87,6 +87,12 @@ impl Locks {
         p
     }
 
+    /// Whether any of an item's modules is locked, for an item read after
+    /// the snapshot `allowed` judged.
+    pub fn in_locked_module(&self, it: &Item) -> bool {
+        it.module_ids.iter().any(|m| self.locked(&module_key(m)))
+    }
+
     /// Whether an item (or, with `item_id` empty, a project) may be used,
     /// judged against the full snapshot.
     pub fn allowed(&self, snap: &Snapshot, project_id: &str, item_id: &str) -> bool {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -283,7 +284,8 @@ func (c *Client) SetLast(snap Snapshot) {
 }
 
 // Sync fetches every project. Metadata (states, labels, modules, cycles and
-// their membership) is refreshed when older than metaTTL or when force is set.
+// their membership) is refreshed when older than metaTTL, when force is set,
+// or every time for a project with a lockable module.
 func (c *Client) Sync(ctx context.Context, force bool) (Snapshot, error) {
 	c.mu.Lock()
 	epoch := c.epoch
@@ -525,6 +527,17 @@ func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta
 	return next, nil
 }
 
+// holdsLockableModule reports whether the project's kept metadata lists a
+// lockable module. Its membership is then never reused: an item added since
+// would be in no module, and so shown. A module can only be locked once it
+// has been listed, so the kept list is enough to tell.
+func (c *Client) holdsLockableModule(pid string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.meta[pid]
+	return m != nil && slices.ContainsFunc(m.modules, func(md Module) bool { return Lockable(ModuleKey(md.ID)) })
+}
+
 // modulesOff is Plane's answer for a project with modules turned off, the one
 // module error that means there are none.
 func modulesOff(err error) bool {
@@ -534,11 +547,13 @@ func modulesOff(err error) bool {
 }
 
 func (c *Client) syncProject(ctx context.Context, rp rawProject, force bool) (Project, error) {
-	m, err := c.projectMeta(ctx, rp.ID, force)
+	// Items before membership: one created between the two requests is then
+	// left for the next sync, not listed without its module.
+	raw, err := list[rawItem](ctx, c.api, "/projects/"+rp.ID+"/work-items/", nil)
 	if err != nil {
 		return Project{}, err
 	}
-	raw, err := list[rawItem](ctx, c.api, "/projects/"+rp.ID+"/work-items/", nil)
+	m, err := c.projectMeta(ctx, rp.ID, force || c.holdsLockableModule(rp.ID))
 	if err != nil {
 		return Project{}, err
 	}
@@ -654,7 +669,8 @@ func (c *Client) Detail(ctx context.Context, pid, id string) (ItemDetail, error)
 	if err := c.api.do(ctx, http.MethodGet, "/projects/"+pid+"/work-items/"+id+"/", nil, &ri); err != nil {
 		return ItemDetail{}, err
 	}
-	rp, m, err := c.projectFor(ctx, pid)
+	// The item may have joined a locked module since the last sync.
+	rp, m, err := c.projectFor(ctx, pid, c.holdsLockableModule(pid))
 	if err != nil {
 		return ItemDetail{}, err
 	}
@@ -681,8 +697,8 @@ func (c *Client) Detail(ctx context.Context, pid, id string) (ItemDetail, error)
 	return d, nil
 }
 
-func (c *Client) projectFor(ctx context.Context, pid string) (rawProject, *meta, error) {
-	m, err := c.projectMeta(ctx, pid, false)
+func (c *Client) projectFor(ctx context.Context, pid string, force bool) (rawProject, *meta, error) {
+	m, err := c.projectMeta(ctx, pid, force)
 	if err != nil {
 		return rawProject{}, nil, err
 	}
@@ -751,7 +767,9 @@ func (c *Client) Create(ctx context.Context, n NewItem) (Item, error) {
 	if err := c.api.do(ctx, http.MethodPost, "/projects/"+n.ProjectID+"/work-items/", body, &ri); err != nil {
 		return Item{}, err
 	}
-	rp, m, err := c.projectFor(ctx, n.ProjectID)
+	// Kept metadata will do: a new item is in no module, and failing here,
+	// with the item already created, would invite a duplicate.
+	rp, m, err := c.projectFor(ctx, n.ProjectID, false)
 	if err != nil {
 		return Item{}, err
 	}

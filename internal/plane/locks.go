@@ -170,6 +170,12 @@ func (l *Locks) Redact(snap Snapshot) Snapshot {
 	return out
 }
 
+// InLockedModule reports whether any of an item's modules is locked, for an
+// item read after the snapshot Allowed judged.
+func (l *Locks) InLockedModule(it Item) bool {
+	return slices.ContainsFunc(it.ModuleIDs, func(id string) bool { return l.Locked(ModuleKey(id)) })
+}
+
 // Allowed reports whether an item (or, with itemID empty, a project) is
 // visible under the current locks, judged against the full snapshot.
 func (l *Locks) Allowed(snap Snapshot, projectID, itemID string) bool {

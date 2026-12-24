@@ -288,7 +288,11 @@ impl PlaneService {
                 if !self.allowed(&pid, &id) {
                     return Err(ERR_LOCKED.into());
                 }
-                to_json(self.client.detail(&pid, &id)?)
+                let detail = self.client.detail(&pid, &id)?;
+                if self.locks().in_locked_module(&detail.item) {
+                    return Err(ERR_LOCKED.into());
+                }
+                to_json(detail)
             }
             "Update" => {
                 let (pid, id) = (s(0), s(1));

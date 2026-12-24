@@ -272,7 +272,11 @@ func (s *PlaneService) Detail(ctx context.Context, projectID, itemID string) (pl
 	if !s.allowed(projectID, itemID) {
 		return plane.ItemDetail{}, plane.ErrLocked
 	}
-	return s.client.Detail(ctx, projectID, itemID)
+	d, err := s.client.Detail(ctx, projectID, itemID)
+	if err == nil && s.locks.InLockedModule(d.Item) {
+		return plane.ItemDetail{}, plane.ErrLocked
+	}
+	return d, err
 }
 
 func (s *PlaneService) Update(ctx context.Context, projectID, itemID string, patch plane.ItemPatch) error {

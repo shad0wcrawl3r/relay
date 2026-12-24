@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use crate::locks::project_key;
+use crate::locks::{module_key, project_key};
 use crate::api::{Api, public_error};
 use crate::auth::{Auth, ERR_NOT_CONNECTED};
 use crate::checklist;
@@ -336,7 +336,8 @@ impl Client {
     }
 
     /// Fetches every project. Metadata is refreshed when older than
-    /// META_TTL, or with `force`. A failure still gives a snapshot: the
+    /// META_TTL, with `force`, or every time for a project with a lockable
+    /// module. A failure still gives a snapshot: the
     /// last good one with the error.
     pub fn sync(&self, force: bool) -> (Snapshot, Option<String>) {
         let epoch = self.inner.lock().unwrap().epoch;
@@ -473,6 +474,15 @@ impl Client {
         self.host.lock_state().map_or(true, |s| s.lockable.iter().any(|k| k.starts_with("module:")))
     }
 
+    /// Whether the project's kept metadata lists a lockable module (or
+    /// Relay can't say). Its membership is then never reused: an item added
+    /// since would be in no module, and so shown. A module can only be locked
+    /// once it has been listed, so the kept list is enough to tell.
+    fn holds_lockable_module(&self, pid: &str) -> bool {
+        let Some(m) = self.inner.lock().unwrap().meta.get(pid).cloned() else { return false };
+        self.host.lock_state().map_or(true, |s| m.modules.iter().any(|md| s.lockable.contains(&module_key(&md.id))))
+    }
+
     /// A module request's rows. With a module lock, a failure fails the
     /// sync: an empty answer would unlock the module's items. Without one,
     /// it reads as None.
@@ -550,8 +560,10 @@ impl Client {
     }
 
     fn sync_project(&self, rp: &RawProject, force: bool) -> Result<Project, String> {
-        let m = self.project_meta(&rp.id, force)?;
+        // Items before membership: one created between the two requests is
+        // then left for the next sync, not listed without its module.
         let raw: Vec<RawItem> = self.api.list(&format!("/projects/{}/work-items/", rp.id))?;
+        let m = self.project_meta(&rp.id, force || self.holds_lockable_module(&rp.id))?;
         let state_name: HashMap<&str, String> = m.states.iter().map(|s| (s.id.as_str(), s.name.to_lowercase())).collect();
         let agent_label = config::agent(&*self.host).label.to_lowercase();
         let mut p = Project {
@@ -652,8 +664,8 @@ impl Client {
         Ok(out)
     }
 
-    fn project_for(&self, pid: &str) -> Result<(RawProject, Arc<Meta>), String> {
-        let m = self.project_meta(pid, false)?;
+    fn project_for(&self, pid: &str, force: bool) -> Result<(RawProject, Arc<Meta>), String> {
+        let m = self.project_meta(pid, force)?;
         let i = self.inner.lock().unwrap();
         let rp = i
             .last
@@ -668,7 +680,8 @@ impl Client {
     /// One item with its description, comments and activity.
     pub fn detail(&self, pid: &str, id: &str) -> Result<ItemDetail, String> {
         let ri: RawItem = self.api.get(&format!("/projects/{pid}/work-items/{id}/"))?;
-        let (rp, m) = self.project_for(pid)?;
+        // The item may have joined a locked module since the last sync.
+        let (rp, m) = self.project_for(pid, self.holds_lockable_module(pid))?;
         let mut d = ItemDetail { item: self.to_item(&rp, &m, &ri), description_html: ri.description_html.clone(), ..Default::default() };
         d.comments = self.comments(pid, id)?;
         d.item.agent = d.comments.iter().any(|c| c.agent);
@@ -729,7 +742,9 @@ impl Client {
         }
         let v = self.api.send("POST", &format!("/projects/{}/work-items/", n.project_id), Some(&body))?;
         let ri: RawItem = serde_json::from_value(v).map_err(|e| format!("plane: bad reply: {e}"))?;
-        let (rp, m) = self.project_for(&n.project_id)?;
+        // Kept metadata will do: a new item is in no module, and failing here,
+        // with the item already created, would invite a duplicate.
+        let (rp, m) = self.project_for(&n.project_id, false)?;
         Ok(self.to_item(&rp, &m, &ri))
     }
 

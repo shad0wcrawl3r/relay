@@ -93,6 +93,35 @@ fn a_module_failure_never_unlocks_a_locked_module() {
 }
 
 #[test]
+fn an_item_added_to_a_locked_module_is_never_shown() {
+    let (f, relay, svc) = setup();
+    relay.set_lockable(&["module:m1"]);
+    let before = call(&svc, "SyncNow", vec![]).unwrap();
+    assert_eq!(names(&before, 1), ["Landing page"]);
+
+    // Landing page (w1) joins the locked module after that sync.
+    f.route(MODULE_ITEMS, json!([{"issue": "w1"}, {"issue": "w2"}]));
+    f.route("GET /api/v1/workspaces/acme/projects/p2/work-items/w1/", json!({"id": "w1", "name": "Landing page"}));
+    assert_eq!(call(&svc, "Detail", vec![json!("p2"), json!("w1")]), Err(ERR_LOCKED.to_string()));
+
+    let after = call(&svc, "SyncNow", vec![]).unwrap();
+    assert!(names(&after, 1).is_empty(), "{:?}", names(&after, 1));
+    assert_eq!(after["projects"][1]["hiddenItems"], 2);
+}
+
+#[test]
+fn items_are_listed_before_module_membership() {
+    let (f, relay, svc) = setup();
+    relay.set_lockable(&["module:m1"]);
+    call(&svc, "SyncNow", vec![]).unwrap();
+    f.clear();
+    call(&svc, "SyncNow", vec![]).unwrap();
+    let calls = f.api_calls();
+    let at = |end: &str| calls.iter().position(|c| c.ends_with(end)).unwrap_or_else(|| panic!("no {end}: {calls:?}"));
+    assert!(at("/p2/work-items/") < at("/p2/modules/m1/module-issues/"), "{calls:?}");
+}
+
+#[test]
 fn without_module_locks_a_module_failure_is_not_kept() {
     let (f, _relay, svc) = setup();
     f.once(MODULE_ITEMS, 502, json!({"error": "bad gateway"}));

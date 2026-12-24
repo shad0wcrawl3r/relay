@@ -69,3 +69,65 @@ func TestModuleFailureNeverUnlocksALockedModule(t *testing.T) {
 		}
 	}
 }
+
+// An item added to a locked module after its metadata was kept is redacted by
+// the next ordinary sync, and refused on opening before that.
+func TestNewItemInALockedModuleIsNeverShown(t *testing.T) {
+	t.Cleanup(func() { config.Override(func(c *config.Config) { c.Privacy.Locked = nil }) })
+	// added: i2 is created in m1. midSync: that happens as items are listed.
+	added, midSync := false, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch p := r.URL.Path; {
+		case strings.HasSuffix(p, "/projects/"):
+			fmt.Fprint(w, `[{"id":"p","name":"Pub","identifier":"PUB"}]`)
+		case strings.HasSuffix(p, "/modules/"):
+			fmt.Fprint(w, `[{"id":"m1","name":"Client"}]`)
+		case strings.HasSuffix(p, "/module-issues/") && added:
+			fmt.Fprint(w, `[{"issue":"i1"},{"issue":"i2"}]`)
+		case strings.HasSuffix(p, "/module-issues/"):
+			fmt.Fprint(w, `[{"issue":"i1"}]`)
+		case strings.HasSuffix(p, "/work-items/"):
+			added = added || midSync
+			if added {
+				fmt.Fprint(w, `[{"id":"i1","name":"old"},{"id":"i2","name":"new"}]`)
+			} else {
+				fmt.Fprint(w, `[{"id":"i1","name":"old"}]`)
+			}
+		case strings.HasSuffix(p, "/work-items/i2/"):
+			fmt.Fprint(w, `{"id":"i2","name":"new"}`)
+		default:
+			fmt.Fprint(w, `[]`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	config.Override(func(c *config.Config) {
+		c.Plane.BaseURL = srv.URL
+		c.Privacy.Locked = []string{"module:m1"}
+	})
+	ctx := context.Background()
+	for _, mid := range []bool{false, true} {
+		added, midSync = false, false
+		c := New()
+		c.auth.token = &Token{AccessToken: "t", Workspace: "acme", Expiry: time.Now().Add(time.Hour)}
+		sync := func() Project {
+			p, err := c.syncProject(ctx, rawProject{ID: "p", Identifier: "PUB"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return NewLocks().Redact(Snapshot{Projects: []Project{p}}).Projects[0]
+		}
+		sync()
+		if mid {
+			midSync = true
+		} else {
+			added = true
+			d, err := c.Detail(ctx, "p", "i2")
+			if err != nil || !NewLocks().InLockedModule(d.Item) {
+				t.Errorf("opened before a sync: modules=%v err=%v", d.ModuleIDs, err)
+			}
+		}
+		if p := sync(); len(p.Items) != 0 || p.HiddenItems != 2 {
+			t.Errorf("mid-sync %v: shown %+v", mid, p.Items)
+		}
+	}
+}
