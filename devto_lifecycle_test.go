@@ -26,6 +26,8 @@ type fakeForem struct {
 	articles map[int]*devto.Article
 	// puts records each PUT body, to check what an unpublish sends.
 	puts []map[string]any
+	// listFails refuses the article list, as when Dev.to rate-limits it.
+	listFails bool
 	// during runs once while the next write is out, before it's answered.
 	during func()
 }
@@ -68,6 +70,8 @@ func (f *fakeForem) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &in)
 	}
 	switch {
+	case r.Method == http.MethodGet && path == "/articles/me/all" && f.listFails:
+		http.Error(w, `{"error":"rate limited"}`, http.StatusTooManyRequests)
 	case r.Method == http.MethodGet && path == "/articles/me/all":
 		out := []devto.Article{}
 		for _, a := range f.articles {
@@ -197,6 +201,63 @@ func TestDevtoLifecycle(t *testing.T) {
 	}
 	if local.DevtoID != 0 || local.DevtoURL != "" || local.Body != "Hello.\n" || local.AI != AIAssisted || len(local.Promotions) != 0 {
 		t.Errorf("after unlink: %+v", local.Meta)
+	}
+}
+
+// The local file says nothing about what Dev.to would publish, and nor does
+// an earlier sync: without a fresh copy, publishing is refused.
+func TestPublishRefusedWithoutDevtosCopy(t *testing.T) {
+	f := newFakeForem(t)
+	ctx := context.Background()
+	s := testService(t)
+	p, _ := s.store.Save(posts.Post{Meta: posts.Meta{Title: "Pics"}, Body: "<INSERT IMAGE HERE: a cat>\n"})
+	sent, err := s.Send(ctx, p.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := sent.Post.DevtoID
+	// Swapped out locally only, after sending.
+	local := sent.Post
+	local.Body = "![a cat](x.png)\n"
+	if _, err := s.store.Save(local); err != nil {
+		t.Fatal(err)
+	}
+	set := func(body string, fails bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.articles[id].BodyMarkdown, f.listFails = body, fails
+	}
+	refused := func(what string, s *PostService) {
+		t.Helper()
+		if _, err := s.Publish(ctx, p.ID); err == nil || !strings.Contains(err.Error(), "couldn't check Dev.to's copy") {
+			t.Errorf("%s: err %v", what, err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.puts) != 0 {
+			t.Fatalf("%s: published", what)
+		}
+	}
+
+	set("<INSERT IMAGE HERE: a cat>\n", true)
+	refused("nothing cached", &PostService{store: s.store, remote: map[int]devto.Article{}})
+	set("clean\n", false)
+	s.Sync(ctx)
+	set("<INSERT IMAGE HERE: a dog>\n", true)
+	refused("stale cache", s)
+
+	// A list that answers without the article is no better.
+	set("<INSERT IMAGE HERE: a dog>\n", false)
+	f.mu.Lock()
+	article := f.articles[id]
+	delete(f.articles, id)
+	f.mu.Unlock()
+	refused("not listed", s)
+	f.mu.Lock()
+	f.articles[id] = article
+	f.mu.Unlock()
+	if _, err := s.Publish(ctx, p.ID); err == nil || !strings.Contains(err.Error(), "image placeholders") {
+		t.Errorf("listed again: err %v", err)
 	}
 }
 

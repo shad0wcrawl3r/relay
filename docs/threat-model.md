@@ -167,7 +167,8 @@ unintended, or promotes an article that isn't live.
 
 - Articles are sent to Dev.to as unpublished drafts. Publishing and
   unpublishing are separate, confirmed actions, and publishing is refused while
-  image placeholders remain.
+  image placeholders remain. The check reads Dev.to's copy fetched at that
+  moment; if it can't be fetched, nothing is published.
 - Before an update, Relay checks whether the Dev.to copy changed since it last
   saw it, and stops rather than overwrite edits made there.
 - A Buffer promotion needs a live Dev.to article, and **Go adds the article's

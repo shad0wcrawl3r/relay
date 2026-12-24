@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -180,8 +182,17 @@ func (s *PostService) List() (PostList, error) {
 
 // Sync refreshes the Dev.to article list.
 func (s *PostService) Sync(ctx context.Context) (PostList, error) {
+	// A failure is reported in the list's Error.
+	_, _ = s.refresh(ctx)
+	return s.List()
+}
+
+// refresh fetches the article list into the cache and returns it. A failure
+// keeps what was cached.
+func (s *PostService) refresh(ctx context.Context) ([]devto.Article, error) {
 	arts, err := devto.Mine(ctx)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if errors.Is(err, devto.ErrNoKey) {
 		// Not an error: Relay works without Dev.to until the user sends a post.
 		s.syncErr = ""
@@ -197,8 +208,7 @@ func (s *PostService) Sync(ctx context.Context) (PostList, error) {
 			s.remote[a.ID] = a
 		}
 	}
-	s.mu.Unlock()
-	return s.List()
+	return arts, err
 }
 
 // Get loads a post; a Dev.to-only article is imported into a local file first.
@@ -368,7 +378,8 @@ func (s *PostService) Send(ctx context.Context, id string, overwrite bool) (Send
 
 // Publish makes a post live on Dev.to. It only runs on the user's explicit
 // request. The article goes live as it stands there, so the placeholder check
-// reads Dev.to's copy: images are usually swapped in on Dev.to, not here.
+// reads Dev.to's copy: images are usually swapped in on Dev.to, not here. That
+// copy must be fetched now; neither the cache nor the local file will do.
 func (s *PostService) Publish(ctx context.Context, id string) (posts.Post, error) {
 	p, err := s.store.Get(id)
 	if err != nil {
@@ -377,8 +388,19 @@ func (s *PostService) Publish(ctx context.Context, id string) (posts.Post, error
 	if p.DevtoID == 0 {
 		return posts.Post{}, errors.New("send this post to Dev.to first")
 	}
-	s.Sync(ctx)
-	if strings.Contains(s.articleBody(p), imagePlaceholder) {
+	unchecked := func(why error) (posts.Post, error) {
+		devtoLog.Notice("publish refused: Dev.to's copy couldn't be checked", "id", id)
+		return posts.Post{}, fmt.Errorf("couldn't check Dev.to's copy before publishing: %w", why)
+	}
+	live, err := s.refresh(ctx)
+	if err != nil {
+		return unchecked(err)
+	}
+	i := slices.IndexFunc(live, func(a devto.Article) bool { return a.ID == p.DevtoID })
+	if i < 0 || live[i].BodyMarkdown == "" {
+		return unchecked(errors.New("it didn't list the article's text; try again shortly"))
+	}
+	if strings.Contains(live[i].BodyMarkdown, imagePlaceholder) {
 		devtoLog.Notice("publish refused: image placeholders remain", "id", id)
 		return posts.Post{}, errors.New("replace the image placeholders on Dev.to before publishing")
 	}

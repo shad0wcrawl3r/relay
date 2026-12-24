@@ -15,6 +15,8 @@ pub struct Fake {
     pub next: i64,
     pub articles: BTreeMap<i64, Article>,
     pub puts: Vec<Map<String, Value>>,
+    /// The article list is refused, as when Dev.to rate-limits it.
+    pub list_fails: bool,
     /// Runs once while the next write is out, before it's answered.
     pub during: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -74,6 +76,7 @@ pub fn fake() -> Forem_ {
             }
             let mut f = st.lock().unwrap();
             let (code, out) = match (req.method().as_str(), path.as_str()) {
+                ("GET", "/articles/me/all") if f.list_fails => (429, r#"{"error":"rate limited"}"#.into()),
                 ("GET", "/articles/me/all") => (200, serde_json::to_string(&f.articles.values().collect::<Vec<_>>()).unwrap()),
                 ("POST", "/articles") => {
                     f.next += 1;

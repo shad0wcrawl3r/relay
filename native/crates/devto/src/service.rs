@@ -185,25 +185,34 @@ impl PostService {
     /// Refreshes the Dev.to article list. No key isn't an error: Relay
     /// works locally until a post is sent.
     pub fn sync(&self) -> Result<Value, String> {
-        let key = (self.key)();
-        let fetched = self.forem.mine(&key);
-        {
-            let mut r = self.remote();
-            match fetched {
-                Err(e) if e == NO_KEY => r.error.clear(),
-                Err(e) => {
-                    (self.log)("warn", "sync failed");
-                    r.error = e;
-                }
-                Ok(arts) => {
-                    (self.log)("debug", &format!("synced {} articles", arts.len()));
+        // A failure is reported in the list's "error".
+        let _ = self.refresh();
+        self.list()
+    }
+
+    /// Fetches the article list into the cache and returns it. A failure
+    /// keeps what was cached.
+    fn refresh(&self) -> Result<BTreeMap<i64, Article>, String> {
+        let fetched = self.forem.mine(&(self.key)());
+        let mut r = self.remote();
+        match fetched {
+            Err(e) => {
+                if e == NO_KEY {
                     r.error.clear();
-                    r.synced_at = Some(Timestamp::now());
-                    r.articles = arts.into_iter().map(|a| (a.id, a)).collect();
+                } else {
+                    (self.log)("warn", "sync failed");
+                    r.error = e.clone();
                 }
+                Err(e)
+            }
+            Ok(arts) => {
+                (self.log)("debug", &format!("synced {} articles", arts.len()));
+                r.error.clear();
+                r.synced_at = Some(Timestamp::now());
+                r.articles = arts.into_iter().map(|a| (a.id, a)).collect();
+                Ok(r.articles.clone())
             }
         }
-        self.list()
     }
 
     /// A post; a Dev.to-only article is imported into a local file first.
@@ -319,14 +328,21 @@ impl PostService {
     }
 
     /// Makes a post live, as it stands on Dev.to: the placeholder check
-    /// reads Dev.to's copy, where images are usually swapped in.
+    /// reads Dev.to's copy, where images are usually swapped in. It must be
+    /// fetched now; neither the cache nor the local file will do.
     pub fn publish(&self, id: &str) -> Result<Post, String> {
         let p = self.store.get(id)?;
         if p.meta.devto_id == 0 {
             return Err("send this post to Dev.to first".into());
         }
-        let _ = self.sync();
-        if self.article_body(&p).contains(IMAGE_PLACEHOLDER) {
+        let unchecked = |why: &str| {
+            (self.log)("notice", &format!("publish of {id} refused: Dev.to's copy couldn't be checked"));
+            format!("couldn't check Dev.to's copy before publishing: {why}")
+        };
+        let live = self.refresh().map_err(|e| unchecked(&e))?;
+        let body = live.get(&p.meta.devto_id).map(|a| a.body_markdown.as_str()).filter(|b| !b.is_empty());
+        let body = body.ok_or_else(|| unchecked("it didn't list the article's text; try again shortly"))?;
+        if body.contains(IMAGE_PLACEHOLDER) {
             (self.log)("notice", &format!("publish of {id} refused: image placeholders remain"));
             return Err("replace the image placeholders on Dev.to before publishing".into());
         }

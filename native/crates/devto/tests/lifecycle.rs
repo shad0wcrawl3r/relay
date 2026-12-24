@@ -11,7 +11,11 @@ use relay_devto::service::PostService;
 use serde_json::Value;
 
 fn service(f: &Forem_) -> PostService {
-    let dir = std::env::temp_dir().join(format!("relay-devto-life-{}", new_id()));
+    service_on(f, std::env::temp_dir().join(format!("relay-devto-life-{}", new_id())))
+}
+
+/// A service over `dir` with nothing synced yet, as after a restart.
+fn service_on(f: &Forem_, dir: std::path::PathBuf) -> PostService {
     PostService::new(Store::new(dir).unwrap(), Forem::new(&f.base), Box::new(|| "test-key".into()), Box::new(|_, _| {}))
 }
 
@@ -129,6 +133,44 @@ fn publish_refused_with_placeholders() {
     f.state.lock().unwrap().articles.get_mut(&id).unwrap().body_markdown = "Look:\n![a cat](x.png)\n".into();
     s.publish(&p.id).unwrap();
     assert!(f.get(id).published);
+}
+
+/// The local file says nothing about what Dev.to would publish, and nor does
+/// an earlier sync: without a fresh copy, publishing is refused.
+#[test]
+fn publish_refused_without_devtos_copy() {
+    let f = fake();
+    let s = service(&f);
+    let p = draft(&s, "Pics", "<INSERT IMAGE HERE: a cat>\n", "");
+    let id = s.send(&p.id, false).unwrap()["post"]["devtoId"].as_i64().unwrap();
+    // Swapped out locally only, after sending.
+    let mut local = s.store.get(&p.id).unwrap();
+    local.body = "![a cat](x.png)\n".into();
+    s.store.save(local).unwrap();
+    let refused = |s: &PostService| {
+        let err = s.publish(&p.id).unwrap_err();
+        assert!(err.contains("couldn't check Dev.to's copy"), "{err}");
+        assert!(!f.get(id).published);
+    };
+
+    // The list fails: first with nothing cached, then with a stale clean copy.
+    f.state.lock().unwrap().list_fails = true;
+    refused(&service_on(&f, s.store.dir.clone()));
+    f.state.lock().unwrap().list_fails = false;
+    f.state.lock().unwrap().articles.get_mut(&id).unwrap().body_markdown = "clean\n".into();
+    s.sync().unwrap();
+    f.state.lock().unwrap().articles.get_mut(&id).unwrap().body_markdown = "<INSERT IMAGE HERE: a dog>\n".into();
+    f.state.lock().unwrap().list_fails = true;
+    refused(&s);
+
+    // A list that answers without the article is no better.
+    f.state.lock().unwrap().list_fails = false;
+    let article = f.state.lock().unwrap().articles.remove(&id).unwrap();
+    let err = s.publish(&p.id).unwrap_err();
+    assert!(err.contains("couldn't check Dev.to's copy"), "{err}");
+    assert!(f.state.lock().unwrap().puts.is_empty(), "nothing was published");
+    f.state.lock().unwrap().articles.insert(id, article);
+    assert!(s.publish(&p.id).unwrap_err().contains("image placeholders"));
 }
 
 #[test]
