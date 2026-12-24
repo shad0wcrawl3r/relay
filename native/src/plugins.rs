@@ -78,6 +78,21 @@ impl State {
         }
     }
 
+    /// Records the manifest of plugins installed before it was kept, as
+    /// found at this launch. True if anything changed.
+    pub fn adopt_manifests(&mut self, catalog: &Registry) -> bool {
+        let mut changed = false;
+        for (id, record) in &mut self.installed {
+            if record.manifest.is_none()
+                && let Some(p) = catalog.get(id).filter(|p| !p.builtin && p.manifest.version == record.version)
+            {
+                record.manifest = serde_json::to_value(&p.manifest).ok();
+                changed |= record.manifest.is_some();
+            }
+        }
+        changed
+    }
+
     /// Turns a plugin on or off.
     pub fn toggle(&mut self, id: &str) {
         let builtin = catalog().get(id).is_none_or(|p| p.builtin);
@@ -369,6 +384,21 @@ mod tests {
         assert_eq!(v["off"][0], "relay.buffer");
         assert_eq!(serde_json::from_value::<State>(v).unwrap(), st);
         assert_eq!(serde_json::from_str::<State>("{}").unwrap(), State::default());
+    }
+
+    #[test]
+    fn an_older_install_record_takes_the_manifest_once() {
+        let m = Manifest::parse(r#"{"id":"acme.old","name":"Old","publisher":"Acme","version":"1.0.0","min_relay":"0.1.0","exec":"bin/x"}"#).unwrap();
+        let mut reg = Registry::new();
+        reg.add_json(&serde_json::to_string(&m).unwrap(), false, RELAY_VERSION).unwrap();
+        let mut state = State::default();
+        state.installed.insert("acme.old".into(), relay_plugin::index::Installed { version: "1.0.0".into(), ..Default::default() });
+        assert!(state.adopt_manifests(&reg));
+        assert!(!state.adopt_manifests(&reg));
+        let mut edited = m.clone();
+        edited.listens.push("plane:snapshot".into());
+        assert!(relay_plugin::index::verify_manifest(&m, &state.installed["acme.old"]).is_ok());
+        assert!(relay_plugin::index::verify_manifest(&edited, &state.installed["acme.old"]).is_err());
     }
 
     #[test]

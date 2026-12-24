@@ -335,6 +335,9 @@ impl Relay {
 
     /// Starts the plugins that are on and stops the ones that aren't.
     pub(crate) fn sync_plugins(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_host.app_dir.is_some() && self.plugin_state.as_mut().is_some_and(|s| s.adopt_manifests(plugins::catalog())) {
+            self.save_plugin_state(cx);
+        }
         let (Some(state), Some(core), Some(dir)) = (&self.plugin_state, self.plane.core.clone(), self.plugin_host.app_dir.clone())
         else {
             return;
@@ -353,7 +356,7 @@ impl Relay {
         // Installed plugins run from their folder; built-in ones ship next to
         // the app, like relay-core.
         let beside_app = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
-        let wanted: BTreeMap<String, (PathBuf, relay_plugin::manifest::Manifest)> = reg
+        let mut wanted: BTreeMap<String, (PathBuf, relay_plugin::manifest::Manifest)> = reg
             .plugins()
             .iter()
             .filter(|p| p.disabled.is_none())
@@ -364,13 +367,29 @@ impl Relay {
             })
             .collect();
         drop(reg);
+        // One whose manifest changed since it was approved doesn't run.
+        let mut changed = vec![];
+        wanted.retain(|id, (_, manifest)| match state.installed.get(id).map(|r| relay_plugin::index::verify_manifest(manifest, r)) {
+            Some(Err(e)) => {
+                changed.push((id.clone(), manifest.name.clone(), e));
+                false
+            }
+            _ => true,
+        });
         let before = live().len();
         live_mut().retain(|id, _| wanted.contains_key(id));
         if live().len() != before {
             self.report_served();
         }
         let host = &mut self.plugin_host;
-        host.errors.retain(|id, _| wanted.contains_key(id));
+        host.errors.retain(|id, _| wanted.contains_key(id) || changed.iter().any(|c| &c.0 == id));
+        let mut alerts = vec![];
+        for (id, name, e) in changed {
+            host.errors.entry(id).or_insert_with(|| {
+                alerts.push(format!("{name} didn't start: {e}"));
+                e
+            });
+        }
         let Some(run) = host.run.clone() else { return };
         let Some(notes) = host.notes.clone() else { return };
         for (id, (exec, manifest)) in wanted {
@@ -432,6 +451,9 @@ impl Relay {
                 .ok();
             })
             .detach();
+        }
+        for a in alerts {
+            self.toast(a, true, true, cx);
         }
     }
 

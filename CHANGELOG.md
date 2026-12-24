@@ -26,6 +26,7 @@ that heading to the new version.
 - A failed Plane sync now shows only the status, and never names a private project.
 - A Buffer post already linked to an article is no longer offered or linked a second time.
 - Leak check no longer crashes on some Unicode text.
+- A plugin from the index no longer runs if what it asks to use was changed on disk after you installed it.
 
 ## 0.1.4 — 2026-11-13
 

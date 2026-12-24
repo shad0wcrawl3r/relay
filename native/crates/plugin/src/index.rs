@@ -15,6 +15,7 @@
 //!   in whole.
 //! - [`verify_installed`]: before each launch, the binary must still match
 //!   the hash recorded when it was installed.
+//! - [`verify_manifest`]: its manifest must still be the one approved.
 //!
 //! No network here: the app fetches, this decides.
 
@@ -61,11 +62,15 @@ pub struct Download {
 }
 
 /// What was installed, kept with the user's plugin state (in the vault),
-/// so the binary can be checked before each launch.
+/// so the binary and manifest can be checked before each launch.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Installed {
     pub version: String,
     pub sha256: String,
+    /// The manifest the user approved, from the signed index. None in
+    /// records made before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<serde_json::Value>,
 }
 
 /// This machine's platform as the index names it.
@@ -191,7 +196,7 @@ pub fn install(entry: &Entry, bytes: &[u8], relay_version: &str, platform: &str,
         return Err(format!("couldn't install {}: {e}", m.name));
     }
     let _ = std::fs::remove_dir_all(&old);
-    Ok(Installed { version: m.version.clone(), sha256: got })
+    Ok(Installed { version: m.version.clone(), sha256: got, manifest: serde_json::to_value(m).ok() })
 }
 
 /// Removes an installed plugin's folder.
@@ -211,6 +216,17 @@ pub fn verify_installed(exec: &Path, record: &Installed) -> Result<(), String> {
     let got = sha256_file(exec).map_err(|e| format!("can't read it: {e}"))?;
     if got != record.sha256 {
         return Err("its file changed since it was installed; reinstall it".into());
+    }
+    Ok(())
+}
+
+/// Checks the manifest loaded from disk against the approved one: it says
+/// what the plugin may use and hear.
+pub fn verify_manifest(m: &Manifest, record: &Installed) -> Result<(), String> {
+    let Some(approved) = &record.manifest else { return Ok(()) };
+    // Compared as manifests, so a field a later Relay adds doesn't matter.
+    if serde_json::from_value::<Manifest>(approved.clone()).ok().as_ref() != Some(m) {
+        return Err("its manifest changed since it was installed; remove it and install it again".into());
     }
     Ok(())
 }
@@ -339,11 +355,16 @@ mod tests {
         assert!(!dir.join("acme.notes").exists() && !dir.join(".acme.notes.new").exists(), "nothing kept");
 
         let rec = install(&e, BIN, "0.4.0", "darwin/arm64", &dir).unwrap();
-        assert_eq!(rec, Installed { version: "1.2.0".into(), sha256: sha256_hex(BIN) });
+        assert_eq!((rec.version.as_str(), rec.sha256.as_str()), ("1.2.0", sha256_hex(BIN).as_str()));
         let bin = exec_path(&dir, &e.manifest).unwrap();
         assert_eq!(std::fs::read(&bin).unwrap(), BIN);
         let m = Manifest::parse(&std::fs::read_to_string(dir.join("acme.notes/manifest.json")).unwrap()).unwrap();
         assert_eq!(m, e.manifest);
+        // The approved manifest is recorded; an edited one is refused.
+        assert!(verify_manifest(&m, &rec).is_ok());
+        let mut edited = m.clone();
+        edited.permissions.push(crate::manifest::Permission::LockedData);
+        assert!(verify_manifest(&edited, &rec).unwrap_err().contains("manifest changed"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
