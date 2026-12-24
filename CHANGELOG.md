@@ -10,6 +10,7 @@ that heading to the new version.
 ## Unreleased
 
 - The editor no longer loses the last words typed when you switch posts or start a new one while it's saving, or shows "Saved" before they are.
+- Security: an installed plugin that may see unlocked projects can no longer change which projects and modules are locked.
 - Security: text pasted into the native terminal can no longer break out of the paste and run commands by itself.
 - Double-clicking an article that's only on Dev.to no longer makes two local copies of it.
 - Buffer ideas no longer show the key of a work item whose project or module you have since made private.

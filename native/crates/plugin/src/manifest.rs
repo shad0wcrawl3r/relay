@@ -35,7 +35,8 @@ pub struct Manifest {
     /// Access beyond the gate, for Relay's own plugins only (refused for
     /// any other): `posts_dir` (the posts folder shared with the Wails app,
     /// as `RELAY_POSTS_DIR`) and `secret:<name>` (read one of Relay's own
-    /// keychain entries, as `relay:<name>`).
+    /// keychain entries, as `relay:<name>`), and `lock_list` (change what's
+    /// lockable, `Locked.SetLockable`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<String>,
 }
@@ -209,7 +210,7 @@ impl Manifest {
             }
             let secret = g.strip_prefix("secret:").or_else(|| g.strip_prefix("secret-rw:")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
             let config = g.strip_prefix("config:").or_else(|| g.strip_prefix("config-rw:")).is_some_and(|n| crate::gate::CONFIG_SECTIONS.contains(&n));
-            if g != "posts_dir" && !secret && !config {
+            if g != "posts_dir" && g != "lock_list" && !secret && !config {
                 return Err(format!("bad grant {g:?}"));
             }
         }
@@ -391,6 +392,9 @@ mod tests {
         assert!(m.validate(true, "0.1.0").is_err());
         m.grants = vec!["config:plane".into(), "config-rw:projects".into()];
         assert!(m.validate(true, "0.1.0").is_ok());
+        m.grants = vec!["lock_list".into()];
+        assert!(m.validate(true, "0.1.0").is_ok());
+        assert_eq!(m.validate(false, "0.1.0").unwrap_err(), "only built-in plugins can have grants");
         for bad in ["config:ai", "config-rw:", "config:privacy"] {
             m.grants = vec![bad.into()];
             assert_eq!(m.validate(true, "0.1.0").unwrap_err(), format!("bad grant {bad:?}"));

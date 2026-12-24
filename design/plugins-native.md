@@ -211,7 +211,8 @@ plugin's.
      list and what's unlocked until when), `Locked.Unlock` (the OS prompt,
      worded by relay-core), `Locked.Lock`, `Locked.SetLockable` and
      `Locked.Data` (a locked project's or module's Plane data, only while
-     it's unlocked). Served by relay-core's `pluginlocked.go`, which holds
+     it's unlocked). `Locked.SetLockable` also needs the `lock_list` grant,
+     so only a built-in can call it. Served by relay-core's `pluginlocked.go`, which holds
      the locks, so the UI and plugins share one unlock; never logged.
 3. **Port the first-party plugins from relay-core to Rust, one at a time.**
    Dev.to goes first (decided by Ashwin, 2026-12-13), with the native
@@ -224,7 +225,8 @@ plugin's.
    - **Shared data while the Wails app exists:** built-in plugins may
      declare `grants`, refused for any other plugin: `posts_dir` (the app
      sets `RELAY_POSTS_DIR` to the posts folder) and `secret:<name>` (read
-     one of Relay's own keychain entries, here `devto-api-key`), and, added
+     one of Relay's own keychain entries, here `devto-api-key`), and `lock_list`
+     (change what's lockable, `Locked.SetLockable`; the Plane plugin only), and, added
      for the Plane port (2026-12-17), `config:<section>` /
      `config-rw:<section>` (`Host.ConfigGet` / `ConfigSet`: a section of
      `config.toml` the Wails app shares, as JSON; `gate::CONFIG_SECTIONS`,

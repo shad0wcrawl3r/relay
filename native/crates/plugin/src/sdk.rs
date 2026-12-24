@@ -122,7 +122,8 @@ impl Ctx {
         self.run(|mut h| async move { h.locked_lock(req).await }).map(drop)
     }
 
-    /// Adds `key` to the locked list or takes it off.
+    /// Adds `key` to the locked list or takes it off (needs the built-in-only
+    /// `lock_list` grant).
     pub fn locked_set_lockable(&self, key: &str, locked: bool) -> Result<(), String> {
         let req = proto::LockablePut { key: key.into(), locked };
         self.run(|mut h| async move { h.locked_set_lockable(req).await }).map(drop)

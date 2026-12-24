@@ -47,7 +47,8 @@
     "config-rw:projects",
     "config-rw:planning",
     "config-rw:shiplog",
-    "config:prompts"
+    "config:prompts",
+    "lock_list"
   ],
   "contributes": {
     "views": [

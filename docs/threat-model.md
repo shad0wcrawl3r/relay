@@ -291,6 +291,7 @@ user's secrets, or sends private projects to a model.
 - Built-in plugins only may declare grants (`posts_dir`, `secret:<name>`,
   `secret-rw:<name>`) to share data with the Wails app: the posts folder,
   and named Relay keychain entries (relay-core allows exactly those names).
+  `lock_list` lets one change what's lockable; only the Plane plugin has it.
   Only the Buffer and Plane plugins write one: the Buffer sign-in it
   refreshes and the secret of the user's own Buffer app; the Plane sign-in
   (`plane-oauth`) it mints. A `config:<section>` grant reads one of the
@@ -311,6 +312,9 @@ user's secrets, or sends private projects to a model.
   unlocking goes through the same OS confirmation as the UI's, and an
   unlock expires with the auto-lock. The prompt always says it's a locked
   project or module, cut to one short line, so a plugin can't reword it.
+  `locked_data` doesn't cover changing the lock list: `Locked.SetLockable`
+  also needs the built-in-only `lock_list` grant (`relay-plugin/src/process.rs`),
+  so an installed plugin can't use an unlock to remove a lock for good.
   Nothing on this path is logged. In the native app relay-core reads the
   data from the Plane plugin's board and applies its own locks to it again.
 - **Installing from the index** (`relay-plugin/src/index.rs`,

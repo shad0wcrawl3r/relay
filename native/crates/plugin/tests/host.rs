@@ -314,7 +314,16 @@ fn locked_data_needs_the_permission_and_an_unlock() {
     // Relocked (as an expiry does): refused again.
     assert_eq!(p.call_blocking("Echo.LockedLock", vec![json!("")]), Ok(Value::Null));
     assert_eq!(p.call_blocking("Echo.LockedData", vec![json!("project:ENG")]).unwrap_err(), "this is locked; unlock it first");
-    assert_eq!(p.call_blocking("Echo.LockedSetLockable", vec![json!("module:m1"), json!(true)]), Ok(Value::Null));
+    // `locked_data` doesn't cover changing what's lockable, even while unlocked.
+    assert_eq!(p.call_blocking("Echo.LockedUnlock", vec![json!("project:ENG"), json!("Engineering")]), Ok(Value::Null));
+    for locked in [false, true] {
+        let err = p.call_blocking("Echo.LockedSetLockable", vec![json!("project:ENG"), json!(locked)]).unwrap_err();
+        assert_eq!(err, "test.echo may not change what Relay locks");
+    }
+    // With the built-in grant it does.
+    let m = manifest_with_grants("test.echo", &["locked_data"], &["lock_list"]);
+    let (granted, _events) = Plugin::start(echo_bin(), &m, RELAY, &f.run, f.core.clone()).unwrap();
+    assert_eq!(granted.call_blocking("Echo.LockedSetLockable", vec![json!("module:m1"), json!(true)]), Ok(Value::Null));
     // Only lock keys reach the core.
     for bad in ["plugin/test.echo/k", "", "project:"] {
         let err = p.call_blocking("Echo.LockedData", vec![json!(bad)]).unwrap_err();
@@ -330,6 +339,7 @@ fn locked_data_needs_the_permission_and_an_unlock() {
             "locked_state",
             "lock ",
             "data project:ENG",
+            "unlock test.echo project:ENG Engineering",
             "lockable module:m1 true",
         ]
     );

@@ -668,6 +668,7 @@ impl Host for HostService {
 
     async fn locked_set_lockable(&self, req: Request<proto::LockablePut>) -> Result<Response<proto::Empty>, Status> {
         self.allow("Locked.SetLockable")?;
+        gate::lock_list(&self.manifest).map_err(Status::permission_denied)?;
         let req = req.into_inner();
         gate::lock_key(&req.key, false).map_err(Status::invalid_argument)?;
         self.core(move |c| c.locked_set_lockable(&req.key, req.locked)).await?;

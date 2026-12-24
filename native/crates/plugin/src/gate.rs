@@ -83,6 +83,16 @@ pub fn lock_key(key: &str, all: bool) -> Result<(), String> {
     }
 }
 
+/// Whether a plugin may change the list of what's lockable
+/// (`Locked.SetLockable`): only with the `lock_list` grant, so only a
+/// built-in. `locked_data` alone would let an unlock become permanent.
+pub fn lock_list(m: &Manifest) -> Result<(), String> {
+    if !m.grants.iter().any(|g| g == "lock_list") {
+        return Err(format!("{} may not change what Relay locks", m.id));
+    }
+    Ok(())
+}
+
 /// Sections of Relay's settings a built-in plugin may be granted
 /// (`config:<section>` to read, `config-rw:<section>` to change too). None
 /// holds a secret; `[privacy]` goes through `Locked.` instead. `prompts` is
@@ -187,6 +197,15 @@ mod tests {
         assert!(config_section(&m, "prompts", true).is_err());
         m.grants = vec!["config-rw:prompts".into()];
         assert!(config_section(&m, "prompts", true).is_err(), "read-only, whatever the grant says");
+    }
+
+    #[test]
+    fn lock_list_needs_the_grant() {
+        let mut m = echo();
+        m.permissions.push(Permission::LockedData);
+        assert_eq!(lock_list(&m).unwrap_err(), "test.echo may not change what Relay locks");
+        m.grants = vec!["lock_list".into()];
+        assert_eq!(lock_list(&m), Ok(()));
     }
 
     #[test]
