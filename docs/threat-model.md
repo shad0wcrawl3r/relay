@@ -382,9 +382,12 @@ user's secrets, or sends private projects to a model.
   or logs. When it's on, Relay hands it the text about to go out (a Dev.to
   send or publish, a Buffer promotion) and it returns what looks like keys,
   tokens, passwords, private addresses, internal host names or email
-  addresses, each with a masked excerpt. Relay adds mentions of lockable
-  Plane projects (their item keys and names) itself, so project names never
-  reach the plugin. Findings show in a dialog; the user goes back or sends
+  addresses, each with a masked excerpt. For a send or publish that is every
+  field of the post that a send gives Dev.to (title, description, series,
+  canonical URL, tags, body), one at a time, so findings name the field.
+  Relay adds mentions of lockable Plane projects (their item keys and names)
+  itself, so it never gives the plugin the list of project names. Findings
+  show in a dialog; the user goes back or sends
   anyway. If the check can't run, the dialog says so rather than sending
   silently. Nothing is kept or logged.
 - **Plugin settings pages** (`contributes.settings_page`, `relay_plugin::page`):

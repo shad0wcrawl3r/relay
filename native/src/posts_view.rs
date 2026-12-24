@@ -560,7 +560,7 @@ impl Relay {
     }
 
     /// The open post with the editors' text.
-    fn edited_post(&self, cx: &Context<Self>) -> Option<Value> {
+    pub(crate) fn edited_post(&self, cx: &Context<Self>) -> Option<Value> {
         let o = self.posts.as_ref()?.open.as_ref()?;
         let mut p = o.post.clone();
         p["title"] = json!(o.title.read(cx).text().trim());
