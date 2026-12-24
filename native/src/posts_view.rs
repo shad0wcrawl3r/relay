@@ -214,6 +214,16 @@ pub fn shown_rows<'a>(list: &'a Value, filter: Filter, search: &str) -> Vec<&'a 
         .unwrap_or_default()
 }
 
+/// Runs `next`, which leads away from the open post, once that post's save
+/// (`flush`, if it needed one) has succeeded. None when it failed: `next` is
+/// never run, so the caller keeps the post, and its text, open.
+async fn after_save<F: Future>(flush: Option<impl Future<Output = Option<Value>>>, next: impl FnOnce() -> F) -> Option<F::Output> {
+    if let Some(f) = flush {
+        f.await?;
+    }
+    Some(next().await)
+}
+
 pub(crate) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
     use crate::ui::fade;
     let id: SharedString = id.into();
@@ -463,20 +473,28 @@ impl Relay {
         .detach();
     }
 
-    /// Opens a post, saving the open one first.
+    /// Says why the post being left is still open.
+    fn kept_unsaved_post(&mut self, cx: &mut Context<Self>) {
+        let why = match self.posts.as_ref().and_then(|v| v.open.as_ref()).map(|o| &o.save) {
+            Some(Save::Error(e)) => format!(": {e}"),
+            _ => String::new(),
+        };
+        self.toast(format!("Couldn't save this post, so it's still open{why}"), true, true, cx);
+    }
+
+    /// Opens a post, saving the open one first. A failed save keeps it open.
     pub(crate) fn open_post(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.plane.core.clone() else { return };
         if let Some(v) = self.posts.as_mut() {
             v.asked = true;
         }
         let flush = self.save_post(cx);
-        let get = core.call("PostService.Get", vec![json!(id)]);
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
-            if let Some(f) = flush {
-                f.await;
-            }
-            let res = get.await;
+            let Some(res) = after_save(flush, || core.call("PostService.Get", vec![json!(id)])).await else {
+                this.update(cx, |this, cx| this.kept_unsaved_post(cx)).ok();
+                return;
+            };
             cx.update_window(handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     match res {
@@ -642,13 +660,12 @@ impl Relay {
     pub(crate) fn new_post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = self.plane.core.clone() else { return };
         let flush = self.save_post(cx);
-        let create = core.call("PostService.Create", vec![]);
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
-            if let Some(f) = flush {
-                f.await;
-            }
-            let res = create.await;
+            let Some(res) = after_save(flush, || core.call("PostService.Create", vec![])).await else {
+                this.update(cx, |this, cx| this.kept_unsaved_post(cx)).ok();
+                return;
+            };
             cx.update_window(handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     match res {
@@ -1598,6 +1615,24 @@ impl Relay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn a_failed_save_stops_what_would_replace_the_post() {
+        let ran = std::cell::Cell::new(0);
+        let next = || {
+            ran.set(ran.get() + 1);
+            std::future::ready("next")
+        };
+        let failed = Some(std::future::ready(None));
+        assert_eq!(after_save(failed, next).await, None);
+        assert_eq!(ran.get(), 0, "Get or Create mustn't be sent");
+
+        let saved = Some(std::future::ready(Some(json!({}))));
+        assert_eq!(after_save(saved, next).await, Some("next"));
+        let clean: Option<std::future::Ready<Option<Value>>> = None;
+        assert_eq!(after_save(clean, next).await, Some("next"));
+        assert_eq!(ran.get(), 2);
+    }
 
     #[test]
     fn tags_from_typing() {

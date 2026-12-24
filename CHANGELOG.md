@@ -18,6 +18,9 @@ that heading to the new version.
 - Leak check now also looks at a post's series, tags, canonical URL and saved description, and says which field and line each finding is in.
 - Native app: quitting or closing the window right after typing no longer loses the last words of a post.
 - Native app: previewing a post that contains {%} no longer closes Relay, and the preview shows liquid tags and image placeholders inside code as written.
+- The editor no longer loses the last words typed when you switch posts or start a new one while it's saving, or shows "Saved" before they are.
+- Native app: if a post can't be saved, opening or creating another one now keeps it open and says why, instead of discarding the unsaved text.
+- Double-clicking an article that's only on Dev.to no longer makes two local copies of it.
 - Security: an installed plugin can no longer stop Leak check, Calendar, Webhook or Discord from loading by claiming its name.
 - A short Buffer outage or rate limit no longer signs you out of Buffer.
 - Ticking a checklist item in the native app no longer changes a different one when the description has a checklist inside a table; those checklists now show with their boxes.
