@@ -14,7 +14,8 @@ fn free_port() -> u16 {
 }
 
 /// The browser: follows the consent page to Plane's redirect, with the
-/// query `answer` makes from the state Relay sent.
+/// query `answer` makes from the state Relay sent. Several queries, split
+/// by spaces, are loaded in turn.
 fn browser(relay: &FakeRelay, port: u16, answer: impl Fn(&str) -> String + Send + 'static) {
     *relay.on_open.lock().unwrap() = Some(Box::new(move |consent: &str| {
         let q: std::collections::HashMap<String, String> =
@@ -22,7 +23,9 @@ fn browser(relay: &FakeRelay, port: u16, answer: impl Fn(&str) -> String + Send 
         let query = answer(&q["state"]);
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(50));
-            let _ = ureq::get(&format!("http://127.0.0.1:{port}/oauth/callback?{query}")).call();
+            for query in query.split(' ') {
+                let _ = ureq::get(&format!("http://127.0.0.1:{port}/oauth/callback?{query}")).call();
+            }
         });
     }));
 }
@@ -68,15 +71,13 @@ fn sign_in_mints_a_bot_token_for_the_installation() {
 }
 
 #[test]
-fn sign_in_refuses_a_wrong_state_and_plane_s_errors() {
+fn sign_in_ignores_a_wrong_state_and_reports_plane_s_errors() {
     let port = free_port();
     let (f, relay, client) = setup(port);
-    browser(&relay, port, |_| "app_installation_id=inst1&state=forged".into());
+    // A forged or bare callback doesn't end the wait, and its installation
+    // is never used: what ends it is the answer carrying this state.
     let host = relay.clone();
-    let err = client.connect(&|u| relay_plane::host::Host::open_url(&*host, u)).unwrap_err();
-    assert_eq!(err, "OAuth state mismatch");
-
-    browser(&relay, port, |_| "error=access_denied&error_description=Nope".into());
+    browser(&relay, port, |state| format!("app_installation_id=evil&state=forged x=1 error=forged error=access_denied&error_description=Nope&state={state}"));
     let err = client.connect(&|u| relay_plane::host::Host::open_url(&*host, u)).unwrap_err();
     assert_eq!(err, "Plane refused the request (access_denied: Nope)");
     assert!(f.seen().iter().all(|s| s.url != "/auth/o/token/"));

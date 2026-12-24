@@ -146,6 +146,13 @@ func (a *auth) authorize(ctx context.Context, openURL func(string)) (*Token, err
 			log.Printf("plane <<< OAuth redirect: %s", r.URL.String())
 		}
 		q := r.URL.Query()
+		// Any page or local program can reach this port: what isn't Plane's
+		// answer to this sign-in doesn't end the wait. Plane may not echo
+		// state on installs.
+		if got := q.Get("state"); (got != "" && got != state) || (got == "" && strings.TrimSpace(q.Get("app_installation_id")) == "") {
+			http.Error(w, "not this sign-in", http.StatusBadRequest)
+			return
+		}
 		res := result{installation: strings.TrimSpace(q.Get("app_installation_id"))}
 		switch {
 		case q.Get("error") != "":
@@ -154,9 +161,6 @@ func (a *auth) authorize(ctx context.Context, openURL func(string)) (*Token, err
 				msg += ": " + d
 			}
 			res.err = fmt.Errorf("Plane refused the request (%s)", msg)
-		// Plane may not echo state on installs; reject only a wrong one.
-		case q.Get("state") != "" && q.Get("state") != state:
-			res.err = errors.New("OAuth state mismatch")
 		case res.installation == "":
 			res.err = errors.New("no app_installation_id in redirect")
 		}

@@ -337,15 +337,20 @@ impl Auth {
             let params: std::collections::HashMap<String, String> =
                 url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
             let get = |k: &str| params.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
+            // Any page or local program can reach this port: what isn't
+            // Plane's answer to this sign-in doesn't end the wait.
+            // Plane may not echo state on installs.
+            let wrong = !get("state").is_empty() && get("state") != state;
+            if wrong || (get("state").is_empty() && get("app_installation_id").is_empty()) {
+                let _ = req.respond(tiny_http::Response::from_string("not this sign-in").with_status_code(400));
+                continue;
+            }
             let outcome = if !get("error").is_empty() {
                 let mut msg = get("error");
                 if !get("error_description").is_empty() {
                     msg += &format!(": {}", get("error_description"));
                 }
                 Err(format!("Plane refused the request ({msg})"))
-            } else if !get("state").is_empty() && get("state") != state {
-                // Plane may not echo state on installs; only a wrong one fails.
-                Err("OAuth state mismatch".to_string())
             } else if get("app_installation_id").is_empty() {
                 Err("no app_installation_id in redirect".to_string())
             } else {

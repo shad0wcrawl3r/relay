@@ -84,6 +84,12 @@ loopback port. The flow (`internal/buffer/oauth.go`,
   secret is in the keychain (`buffer-client-secret`) and is sent only to
   Buffer's token endpoint. Each token records the app it was issued to and
   refreshes only with that app; switching apps signs out.
+- Plane redirects to a fixed loopback port (47821 by default). A request with
+  a wrong state, or with neither a state nor an installation ID, is ignored
+  and Relay keeps waiting. Plane may not echo the state on installs, so an
+  installation ID without one is still accepted; it gets a token only if it
+  is an installation of the user's own Plane app (client secret). Relay
+  doesn't yet ask the user to confirm the workspace in that case.
 
 ### Private projects
 
