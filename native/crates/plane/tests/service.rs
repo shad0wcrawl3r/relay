@@ -67,6 +67,52 @@ fn sync_builds_the_snapshot() {
     assert!(!f.api_calls().iter().any(|c| c.contains("/comments/")), "{:?}", f.api_calls());
 }
 
+const MODULES: &str = "GET /api/v1/workspaces/acme/projects/p2/modules/";
+const MODULE_ITEMS: &str = "GET /api/v1/workspaces/acme/projects/p2/modules/m1/module-issues/";
+
+#[test]
+fn a_module_failure_never_unlocks_a_locked_module() {
+    for key in [MODULES, MODULE_ITEMS] {
+        // With nothing good to keep, nothing of the project is shown.
+        let (f, relay, svc) = setup();
+        relay.set_lockable(&["module:m1"]);
+        f.route_status(key, 502, json!({"error": "bad gateway"}));
+        let snap = call(&svc, "SyncNow", vec![]).unwrap();
+        assert_eq!(snap["projects"], json!([]), "{key}");
+        assert!(snap["error"].as_str().unwrap().contains("502"), "{key}: {}", snap["error"]);
+
+        // With a good board, it stays, still redacted.
+        let (f, relay, svc) = setup();
+        relay.set_lockable(&["module:m1"]);
+        call(&svc, "SyncNow", vec![]).unwrap();
+        f.route_status(key, 502, json!({"error": "bad gateway"}));
+        let snap = serde_json::to_value(svc.sync(true)).unwrap();
+        assert_ne!(snap["error"], "", "{key}");
+        assert_eq!(names(&snap, 1), ["Landing page"], "{key}");
+    }
+}
+
+#[test]
+fn without_module_locks_a_module_failure_is_not_kept() {
+    let (f, _relay, svc) = setup();
+    f.once(MODULE_ITEMS, 502, json!({"error": "bad gateway"}));
+    let snap = call(&svc, "SyncNow", vec![]).unwrap();
+    assert_eq!(snap["error"], "");
+    assert_eq!(snap["projects"][1]["modules"], json!([]), "not offered while its items are unknown");
+    let snap = call(&svc, "SyncNow", vec![]).unwrap();
+    assert_eq!(snap["projects"][1]["items"][1]["moduleIds"], json!(["m1"]));
+}
+
+#[test]
+fn modules_turned_off_read_as_none() {
+    let (f, relay, svc) = setup();
+    relay.set_lockable(&["module:m1"]);
+    f.route_status(MODULES, 400, json!({"error": "Modules are not enabled for this project"}));
+    let snap = call(&svc, "SyncNow", vec![]).unwrap();
+    assert_eq!(snap["error"], "");
+    assert_eq!(snap["projects"][1]["modules"], json!([]));
+}
+
 #[test]
 fn signed_out_is_an_empty_snapshot() {
     let (f, relay, svc) = setup();

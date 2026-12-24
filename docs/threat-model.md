@@ -90,6 +90,11 @@ logs, or sent to a cloud model.
 
 - Locked projects and modules don't reach the UI until the user unlocks them
   with Touch ID or the login password (`internal/unlock`). Unlocks expire.
+- While a module is locked, a failed request for a project's modules or their
+  items fails the sync and keeps the last good board, rather than reading as
+  "no modules" (`internal/plane/plane.go`, `relay-plane`'s `client.rs`).
+  Without a module lock, a module whose items couldn't be read isn't listed
+  and nothing about it is cached.
 - Logs (`internal/logs`) stay in memory and never carry locked project data,
   prompts, article text or terminal output.
 - Remembered UI state stores IDs and choices only. Private boards are

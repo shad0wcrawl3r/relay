@@ -24,6 +24,11 @@ func Lockable(key string) bool {
 	return slices.Contains(config.GetConfig().Privacy.Locked, key)
 }
 
+// anyModuleLockable reports whether some module is configured as locked.
+func anyModuleLockable() bool {
+	return slices.ContainsFunc(config.GetConfig().Privacy.Locked, func(k string) bool { return strings.HasPrefix(k, "module:") })
+}
+
 type Locks struct {
 	mu       sync.Mutex
 	until    map[string]time.Time

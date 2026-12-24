@@ -148,6 +148,12 @@ impl RawMember {
     }
 }
 
+/// Plane's answer for a project with modules turned off, the one module
+/// error that means there are none.
+fn modules_off(e: &str) -> bool {
+    e.starts_with("plane: 4") && e.contains("Modules are not enabled for this project")
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct RawItem {
@@ -446,10 +452,26 @@ impl Client {
         m.is_bot || (!name.is_empty() && m.name.to_lowercase() == name.to_lowercase())
     }
 
-    fn memberships(&self, path: &str) -> Vec<String> {
-        match self.api.list::<RawMembership>(path) {
-            Ok(rows) => rows.into_iter().map(|r| if r.issue.is_empty() { r.id } else { r.issue }).collect(),
-            Err(_) => Vec::new(),
+    fn memberships(&self, path: &str) -> Result<Vec<String>, String> {
+        let rows = self.api.list::<RawMembership>(path)?;
+        Ok(rows.into_iter().map(|r| if r.issue.is_empty() { r.id } else { r.issue }).collect())
+    }
+
+    /// Whether a module is locked (or Relay can't say), so module
+    /// membership has to be right for anything to be shown.
+    fn module_locks(&self) -> bool {
+        self.host.lock_state().map_or(true, |s| s.lockable.iter().any(|k| k.starts_with("module:")))
+    }
+
+    /// A module request's rows. With a module lock, a failure fails the
+    /// sync: an empty answer would unlock the module's items. Without one,
+    /// it reads as None.
+    fn module_rows<T>(&self, result: Result<Vec<T>, String>) -> Result<Option<Vec<T>>, String> {
+        match result {
+            Ok(rows) => Ok(Some(rows)),
+            Err(e) if modules_off(&e) => Ok(Some(Vec::new())),
+            Err(e) if self.module_locks() => Err(e),
+            Err(_) => Ok(None),
         }
     }
 
@@ -463,8 +485,10 @@ impl Client {
         let base = format!("/projects/{pid}");
         let mut states: Vec<RawState> = self.api.list(&format!("{base}/states/"))?;
         let labels: Vec<RawLabel> = self.api.list(&format!("{base}/labels/"))?;
-        // Modules and cycles can be off for a project: errors read as none.
-        let modules: Vec<RawModule> = self.api.list(&format!("{base}/modules/")).unwrap_or_default();
+        let modules: Option<Vec<RawModule>> = self.module_rows(self.api.list(&format!("{base}/modules/")))?;
+        // Metadata missing a module's answer is used once, never kept.
+        let mut partial = modules.is_none();
+        // Cycles can be off for a project: errors read as none.
         let cycles: Vec<RawCycle> = self.api.list(&format!("{base}/cycles/")).unwrap_or_default();
         states.sort_by(|a, b| a.sequence.partial_cmp(&b.sequence).unwrap_or(std::cmp::Ordering::Equal));
         let mut m = Meta {
@@ -484,8 +508,14 @@ impl Client {
             m.label_names.insert(l.id.clone(), l.name.clone());
             m.labels.push(Label { id: l.id, name: l.name, color: l.color });
         }
-        for md in modules {
-            for item in self.memberships(&format!("{base}/modules/{}/module-issues/", md.id)) {
+        for md in modules.unwrap_or_default() {
+            let Some(items) = self.module_rows(self.memberships(&format!("{base}/modules/{}/module-issues/", md.id)))? else {
+                // Not listed either: a module whose items are unknown can't
+                // be offered for locking.
+                partial = true;
+                continue;
+            };
+            for item in items {
                 m.module_of.entry(item).or_default().push(md.id.clone());
             }
             m.modules.push(Module { id: md.id, name: md.name, status: md.status, private: false, locked: false });
@@ -497,13 +527,15 @@ impl Client {
             if !end.is_empty() && end < today {
                 continue;
             }
-            for item in self.memberships(&format!("{base}/cycles/{}/cycle-issues/", cy.id)) {
+            for item in self.memberships(&format!("{base}/cycles/{}/cycle-issues/", cy.id)).unwrap_or_default() {
                 m.cycle_of.entry(item).or_default().push(cy.id.clone());
             }
             m.cycles.push(Cycle { id: cy.id, name: cy.name, start_date: cy.start_date, end_date: cy.end_date });
         }
         let m = Arc::new(m);
-        self.inner.lock().unwrap().meta.insert(pid.to_string(), m.clone());
+        if !partial {
+            self.inner.lock().unwrap().meta.insert(pid.to_string(), m.clone());
+        }
         Ok(m)
     }
 

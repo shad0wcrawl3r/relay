@@ -431,8 +431,18 @@ func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta
 	if err != nil {
 		return nil, err
 	}
-	// Modules and cycles can be disabled per project; treat errors as empty.
-	modules, _ := list[rawModule](ctx, c.api, base+"/modules/", nil)
+	// A module lock needs membership to be right: with one, a failed module
+	// request fails the sync, since an empty answer would unlock its items.
+	// partial marks metadata missing an answer: used once, never kept.
+	strict, partial := anyModuleLockable(), false
+	modules, err := list[rawModule](ctx, c.api, base+"/modules/", nil)
+	if err != nil && !modulesOff(err) {
+		if strict {
+			return nil, err
+		}
+		modules, partial = nil, true
+	}
+	// Cycles can be disabled per project; treat errors as empty.
 	cycles, _ := list[rawCycle](ctx, c.api, base+"/cycles/", nil)
 
 	sort.SliceStable(states, func(i, j int) bool { return states[i].Sequence < states[j].Sequence })
@@ -450,11 +460,17 @@ func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta
 		next.labelNames[l.ID] = l.Name
 	}
 	for _, md := range modules {
-		next.modules = append(next.modules, Module{ID: md.ID, Name: md.Name, Status: md.Status})
 		rows, err := list[rawMembership](ctx, c.api, base+"/modules/"+md.ID+"/module-issues/", nil)
-		if err != nil {
+		if err != nil && !modulesOff(err) {
+			if strict {
+				return nil, err
+			}
+			// Not listed either: a module whose items are unknown can't be
+			// offered for locking.
+			partial = true
 			continue
 		}
+		next.modules = append(next.modules, Module{ID: md.ID, Name: md.Name, Status: md.Status})
 		for _, r := range rows {
 			id := string(r.Issue)
 			if id == "" {
@@ -482,10 +498,20 @@ func (c *Client) projectMeta(ctx context.Context, pid string, force bool) (*meta
 			next.cycleOf[id] = append(next.cycleOf[id], cy.ID)
 		}
 	}
-	c.mu.Lock()
-	c.meta[pid] = next
-	c.mu.Unlock()
+	if !partial {
+		c.mu.Lock()
+		c.meta[pid] = next
+		c.mu.Unlock()
+	}
 	return next, nil
+}
+
+// modulesOff is Plane's answer for a project with modules turned off, the one
+// module error that means there are none.
+func modulesOff(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 &&
+		strings.Contains(apiErr.Body, "Modules are not enabled for this project")
 }
 
 func (c *Client) syncProject(ctx context.Context, rp rawProject, force bool) (Project, error) {
