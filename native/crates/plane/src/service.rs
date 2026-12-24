@@ -176,8 +176,15 @@ impl PlaneService {
 
     /// Locked data removed, the Buffer board added, projects in the user's
     /// order.
-    fn present(&self, snap: Snapshot) -> Snapshot {
-        let locks = self.locks();
+    fn present(&self, mut snap: Snapshot) -> Snapshot {
+        let state = self.host.lock_state();
+        // Say why everything is locked, when Relay's settings are why.
+        if let Err(e) = &state
+            && e.contains("config.toml")
+        {
+            snap.error = e.clone();
+        }
+        let locks = Locks::new(state.ok(), Timestamp::now().as_millisecond());
         *self.shown_unlocks.lock().unwrap() = locks.unlocked_now();
         arrange(self.plan.apply(locks.redact(&snap)), &config::projects(&*self.host))
     }

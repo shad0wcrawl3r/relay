@@ -90,6 +90,11 @@ logs, or sent to a cloud model.
 
 - Locked projects and modules don't reach the UI until the user unlocks them
   with Touch ID or the login password (`internal/unlock`). Unlocks expire.
+- A `config.toml` that exists but can't be read leaves the lock list unknown:
+  everything from Plane counts as locked (screen and AI gate), no unlock opens
+  it, nothing is written over the file, and a copy is kept beside it
+  (`config.toml.unreadable`). Saves go to a temporary file that's renamed into
+  place (`internal/config`).
 - While a module is locked, a failed request for a project's modules or their
   items fails the sync and keeps the last good board, rather than reading as
   "no modules" (`internal/plane/plane.go`, `relay-plane`'s `client.rs`).
@@ -199,25 +204,25 @@ user's secrets, or sends private projects to a model.
   `plugin/<id>/`, and relay-core's `PluginHostService` (`pluginhost.go`)
   refuses any other key, so no plugin reaches Relay's own entries or another
   plugin's.
+- No plugin may claim the name of a relay-core service (`CORE_SERVICES` in
+  `relay-plugin/src/registry.rs`; a test compares it with `services.go`), and
+  the bridge and the secret fields call relay-core directly, never through
+  plugin routing.
 - Values are vault-encrypted in `plugin-data.json`; secrets, including the
   ones typed into a plugin's settings form, go to the keychain, and their
   names are recorded so clearing Relay's data removes them. Other settings
   are saved encrypted with the plugin choices (`plugin-prefs.json`).
+- Events go only to plugins that list them in `listens`. Plane's events carry
+  the board, so an installed plugin also needs `locked_data` to get them
+  (`may_hear`, `native/src/plugins.rs`). Installing and Settings → Plugins say
+  in words what a plugin hears and which other plugins it uses (`requires`),
+  since neither is a permission.
 - Prompts go through `ai.Client.Complete`. A plugin that may hold Plane data
   (it can read locked data, listens to Plane's events, or needs what the
   Plane plugin provides) has its prompts treated as Plane content: private
   projects, or prompts that name no project, only reach a private provider.
 - A plugin reaches another only through a capability it `requires`, sent to
   the plugin linked to that input in the flow editor
-- No plugin may claim the name of a relay-core service (`CORE_SERVICES` in
-  `relay-plugin/src/registry.rs`; a test compares it with `services.go`), and
-  the bridge and the secret fields call relay-core directly, never through
-- Events go only to plugins that list them in `listens`. Plane's events carry
-  the board, so an installed plugin also needs `locked_data` to get them
-  (`may_hear`, `native/src/plugins.rs`). Installing and Settings → Plugins say
-  in words what a plugin hears and which other plugins it uses (`requires`),
-  since neither is a permission.
-  plugin routing.
   (`design/plugins-native.md` §5b). The provider exposes a fixed list of
   methods: the Dev.to plugin's `articles` lets Buffer read posts and record
   promotions, never send, publish or delete; the Buffer plugin's

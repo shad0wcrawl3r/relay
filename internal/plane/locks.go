@@ -19,14 +19,15 @@ var ErrLocked = errors.New("this is locked; unlock it first")
 func ProjectKey(identifier string) string { return "project:" + strings.ToUpper(identifier) }
 func ModuleKey(id string) string          { return "module:" + id }
 
-// Lockable reports whether key is configured as locked.
+// Lockable reports whether key is configured as locked. With the settings
+// unreadable the list is unknown, and every key counts.
 func Lockable(key string) bool {
-	return slices.Contains(config.GetConfig().Privacy.Locked, key)
+	return config.Unreadable() != nil || slices.Contains(config.GetConfig().Privacy.Locked, key)
 }
 
 // anyModuleLockable reports whether some module is configured as locked.
 func anyModuleLockable() bool {
-	return slices.ContainsFunc(config.GetConfig().Privacy.Locked, func(k string) bool { return strings.HasPrefix(k, "module:") })
+	return config.Unreadable() != nil || slices.ContainsFunc(config.GetConfig().Privacy.Locked, func(k string) bool { return strings.HasPrefix(k, "module:") })
 }
 
 type Locks struct {
@@ -54,7 +55,7 @@ func (l *Locks) Unlocked() map[string]time.Time {
 	defer l.mu.Unlock()
 	out := map[string]time.Time{}
 	for k, t := range l.until {
-		if l.now().Before(t) && Lockable(k) {
+		if l.now().Before(t) && Lockable(k) && config.Unreadable() == nil {
 			out[k] = t
 		}
 	}
@@ -73,6 +74,10 @@ func autoLock() time.Duration {
 func (l *Locks) Locked(key string) bool {
 	if !Lockable(key) {
 		return false
+	}
+	// No unlock opens what may or may not be locked.
+	if config.Unreadable() != nil {
+		return true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()

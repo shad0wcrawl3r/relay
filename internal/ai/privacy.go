@@ -56,7 +56,7 @@ func (o Origin) Private() bool {
 	if !o.plane {
 		return false
 	}
-	if len(o.keys) == 0 {
+	if len(o.keys) == 0 || config.Unreadable() != nil {
 		return true
 	}
 	locked := config.GetConfig().Privacy.Locked

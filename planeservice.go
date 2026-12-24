@@ -139,6 +139,10 @@ func (s *PlaneService) Snapshot() plane.Snapshot {
 // present is what the UI may see: locked data removed, the Buffer board
 // added, and projects in the user's order.
 func (s *PlaneService) present(snap plane.Snapshot) plane.Snapshot {
+	// Say why everything is locked.
+	if err := config.Unreadable(); err != nil {
+		snap.Error = err.Error()
+	}
 	return plane.Arrange(s.plan.apply(s.locks.Redact(snap)))
 }
 
@@ -350,6 +354,9 @@ func (s *PlaneService) Unlock(key string) error {
 func (s *PlaneService) unlockAs(key, name string) error {
 	if !plane.Lockable(key) {
 		return nil
+	}
+	if err := config.Unreadable(); err != nil {
+		return err
 	}
 	if err := authenticate("show " + name); err != nil {
 		privacyLog.Notice("unlock refused")

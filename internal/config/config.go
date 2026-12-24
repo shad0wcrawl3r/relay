@@ -18,7 +18,31 @@ var (
 	writeMu sync.Mutex
 	cfg     Config
 	v       = viper.New()
+	// unreadable is set when config.toml exists but can't be read. Guarded
+	// by mu.
+	unreadable error
 )
+
+// ErrUnreadable: the lock list is unknown, so everything from Plane counts as
+// locked, and nothing is written over the file.
+var ErrUnreadable = errors.New("config.toml couldn't be read, so everything from Plane stays locked and settings can't be saved. Fix or remove the file, then restart Relay")
+
+// Unreadable returns ErrUnreadable while the settings file can't be read.
+func Unreadable() error {
+	mu.RLock()
+	defer mu.RUnlock()
+	return unreadable
+}
+
+// SetUnreadable stands in for a damaged file; for tests.
+func SetUnreadable(on bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	unreadable = nil
+	if on {
+		unreadable = ErrUnreadable
+	}
+}
 
 func init() {
 	v.SetEnvPrefix("RELAY")
@@ -52,17 +76,31 @@ func init() {
 	v.SetDefault("appearance.ZOOM", 1.0)
 	// Ask GitHub for a newer release when a release build starts.
 	v.SetDefault("updates.CHECK", true)
-	if err := v.ReadInConfig(); err != nil {
-		// A missing file is fine: the user fills it in from Settings.
-		var notFound viper.ConfigFileNotFoundError
-		if !errors.As(err, &notFound) && !os.IsNotExist(err) {
-			log.Println("config: could not read", Path(), "-", err)
-		}
-	}
+	read()
 	if err := v.Unmarshal(&cfg); err != nil {
 		log.Panic("Could not unmarshall config. Err: ", err)
 	}
 	// Never log cfg itself: it holds secrets.
+}
+
+// read loads the settings file, if there is one.
+func read() {
+	err := v.ReadInConfig()
+	// A missing file is fine: the user fills it in from Settings.
+	var notFound viper.ConfigFileNotFoundError
+	if err == nil || errors.As(err, &notFound) || errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	path := v.ConfigFileUsed()
+	// The parser's message can quote the file, so it isn't logged.
+	log.Println("config: could not read", path, "- Plane stays locked until it's fixed")
+	SetUnreadable(true)
+	// Kept in case the user replaces the file rather than mending it.
+	if b, err := os.ReadFile(path); err == nil {
+		if err := os.WriteFile(path+".unreadable", b, 0o600); err != nil {
+			log.Println("config: could not keep a copy -", err)
+		}
+	}
 }
 
 // Path is the config file in use: ./config.toml when present (dev), otherwise
@@ -107,6 +145,10 @@ func Override(fn func(c *Config)) {
 func Update(fn func(c *Config)) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
+	// Before any secret is changed.
+	if err := Unreadable(); err != nil {
+		return err
+	}
 	prev := *GetConfig()
 	next := prev
 	fn(&next)
@@ -124,6 +166,10 @@ func Update(fn func(c *Config)) error {
 
 // write saves next to Path(). Caller holds writeMu.
 func write(next Config) error {
+	// The defaults in memory must not replace the user's settings.
+	if err := Unreadable(); err != nil {
+		return err
+	}
 	for _, s := range secrets {
 		// Also overrides an env value, which must not reach the file either.
 		v.Set(s.viperKey, fileValue(s, &next))
@@ -166,10 +212,40 @@ func write(next Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := v.WriteConfigAs(path); err != nil {
+	return replace(path)
+}
+
+// replace writes the settings to a temporary file and renames it over path,
+// so a crash or a full disk leaves the old file whole.
+func replace(path string) error {
+	// A linked config.toml stays a link.
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
+	// viper picks the format by the extension; CreateTemp makes it 0600.
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*.toml")
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	tmp := f.Name()
+	defer os.Remove(tmp) // gone already once renamed
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := v.WriteConfigAs(tmp); err != nil {
+		return err
+	}
+	if f, err = os.OpenFile(tmp, os.O_RDWR, 0o600); err != nil {
+		return err
+	}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 type Config struct {

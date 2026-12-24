@@ -17,6 +17,7 @@ that heading to the new version.
 - Text typed while a post is being sent, published or unpublished is no longer overwritten.
 - Installed plugins get your Plane board only with the locked projects permission, and installing one now says what it hears and which plugins it reads from.
 - Security: Ship no longer runs programs named in the chosen repository's git settings.
+- A damaged config.toml no longer unlocks your private projects or gets overwritten: everything from Plane stays locked and Relay tells you.
 
 ## 0.1.4 — 2026-11-13
 

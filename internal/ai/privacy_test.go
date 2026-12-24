@@ -141,3 +141,12 @@ func TestUnlockingDoesNotMakeContentPublic(t *testing.T) {
 		t.Fatal("public content marked private")
 	}
 }
+
+func TestUnreadableSettingsMakePlaneContentPrivate(t *testing.T) {
+	config.Override(func(c *config.Config) { c.Privacy.Locked = nil })
+	config.SetUnreadable(true)
+	t.Cleanup(func() { config.SetUnreadable(false) })
+	if !Plane("project:ENG").Private() || Local().Private() {
+		t.Error("Plane content must be private, and only Plane content")
+	}
+}

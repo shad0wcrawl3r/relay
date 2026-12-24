@@ -45,6 +45,10 @@ func (s *PluginHostService) LockedState() (PluginLockState, error) {
 	if err != nil {
 		return PluginLockState{}, err
 	}
+	// An error reads as "everything locked" in a plugin.
+	if err := config.Unreadable(); err != nil {
+		return PluginLockState{}, err
+	}
 	c := config.GetConfig()
 	st := PluginLockState{Lockable: append([]string{}, c.Privacy.Locked...), Unlocked: map[string]int64{}, AutoLockMinutes: c.Privacy.AutoLockMinutes, Method: unlock.Available()}
 	if st.AutoLockMinutes <= 0 {
