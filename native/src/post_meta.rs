@@ -92,44 +92,51 @@ fn linked_ids(post: &Value) -> Vec<String> {
 /// image boxes and liquid tags ({% embed %}) as a note, since those only
 /// render on Dev.to. Nothing is fetched: images show as boxes.
 pub fn preview_blocks(md: &str) -> Vec<Block> {
-    let mut text = String::with_capacity(md.len());
-    let mut rest = md;
-    while let Some(i) = rest.find("<INSERT IMAGE HERE:") {
-        text.push_str(&rest[..i]);
-        let after = &rest[i..];
-        let Some(end) = after.find('>') else {
-            text.push_str(after);
-            rest = "";
-            break;
-        };
-        let desc = after["<INSERT IMAGE HERE:".len()..end].trim();
+    let text = rewrite(md, "<INSERT IMAGE HERE:", ">", |desc| {
+        let desc = desc.trim();
         let desc = if desc.is_empty() { "Image" } else { desc };
-        text.push_str(&format!("\n\n<img alt=\"{}\">\n\n", esc(desc)));
-        rest = &after[end + 1..];
-    }
-    text.push_str(rest);
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    while let Some(i) = rest.find("{%") {
-        out.push_str(&rest[..i]);
-        let after = &rest[i..];
-        let Some(end) = after.find("%}") else {
-            out.push_str(after);
-            rest = "";
-            break;
-        };
-        let inner = after[2..end].trim();
-        out.push_str(&format!("\n\n*{} (shows on Dev.to)*\n\n", esc(inner)));
-        rest = &after[end + 2..];
-    }
-    out.push_str(rest);
-    let mut opts = pulldown_cmark::Options::empty();
-    opts.insert(pulldown_cmark::Options::ENABLE_TABLES);
-    opts.insert(pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
-    opts.insert(pulldown_cmark::Options::ENABLE_TASKLISTS);
+        format!("\n\n<img alt=\"{}\">\n\n", esc(desc))
+    });
+    let out = rewrite(&text, "{%", "%}", |tag| format!("\n\n*{} (shows on Dev.to)*\n\n", esc(tag.trim())));
     let mut htm = String::new();
-    pulldown_cmark::html::push_html(&mut htm, pulldown_cmark::Parser::new_ext(&out, opts));
+    pulldown_cmark::html::push_html(&mut htm, pulldown_cmark::Parser::new_ext(&out, markdown_options()));
     html::parse(&htm)
+}
+
+fn markdown_options() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
+/// Replaces each `open`…`close` with what `with` makes of the text between
+/// them. Code spans and blocks stay as written, and an unclosed `open` is
+/// left as text.
+fn rewrite(md: &str, open: &str, close: &str, with: impl Fn(&str) -> String) -> String {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let code: Vec<_> = Parser::new_ext(md, markdown_options())
+        .into_offset_iter()
+        .filter(|(e, _)| matches!(e, Event::Code(_) | Event::Start(Tag::CodeBlock(_))))
+        .map(|(_, range)| range)
+        .collect();
+    let in_code = |i: usize| code.iter().any(|r| r.contains(&i));
+    let mut out = String::with_capacity(md.len());
+    let mut done = 0;
+    for (start, _) in md.match_indices(open) {
+        if start < done || in_code(start) {
+            continue;
+        }
+        // Searched past the opener: in `{%}` the two would overlap.
+        let inner = start + open.len();
+        let Some(end) = md[inner..].find(close).map(|e| inner + e) else { break };
+        if in_code(end) {
+            continue;
+        }
+        out.push_str(&md[done..start]);
+        out.push_str(&with(&md[inner..end]));
+        done = end + close.len();
+    }
+    out.push_str(&md[done..]);
+    out
 }
 
 fn esc(s: &str) -> String {
@@ -683,5 +690,28 @@ mod tests {
         assert!(matches!(blocks[0], Block::Heading(1, _)), "{dbg}");
         assert!(blocks.iter().any(|b| matches!(b, Block::Image(alt) if alt == "a diagram")), "{dbg}");
         assert!(dbg.contains("embed https://x.dev (shows on Dev.to)"), "{dbg}");
+    }
+
+    #[test]
+    fn preview_survives_unfinished_tags() {
+        for md in ["{%} rest", "{%", "a {% b", "{%}", "{% a %} {%}", "%} {%", "{%é", "<INSERT IMAGE HERE:"] {
+            preview_blocks(md);
+        }
+        assert!(format!("{:?}", preview_blocks("{%} rest")).contains("{%} rest"));
+        assert!(format!("{:?}", preview_blocks("{%} then {% embed x %}")).contains("(shows on Dev.to)"));
+    }
+
+    #[test]
+    fn preview_leaves_code_alone() {
+        for md in ["`{% raw %}`", "```\n{% raw %}\n```\n", "    {% raw %}\n", "`<INSERT IMAGE HERE: x>`", "```\n<INSERT IMAGE HERE: x>\n```\n"] {
+            let dbg = format!("{:?}", preview_blocks(md));
+            assert!(!dbg.contains("shows on Dev.to") && !dbg.contains("Image("), "{md}: {dbg}");
+            assert!(dbg.contains("{% raw %}") || dbg.contains("<INSERT IMAGE HERE: x>"), "{md}: {dbg}");
+        }
+        // A stray opener doesn't pair with a closer inside code.
+        let dbg = format!("{:?}", preview_blocks("a {% b\n\n```\nc %}\n```\n"));
+        assert!(!dbg.contains("shows on Dev.to") && dbg.contains("a {% b"), "{dbg}");
+        // Tags after code still show as notes.
+        assert!(format!("{:?}", preview_blocks("`x` {% embed y %}")).contains("embed y (shows on Dev.to)"));
     }
 }

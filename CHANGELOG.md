@@ -15,6 +15,7 @@ that heading to the new version.
 - Buffer ideas no longer show the key of a work item whose project or module you have since made private.
 - Leak check now also looks at a post's series, tags, canonical URL and saved description, and says which field and line each finding is in.
 - Native app: quitting or closing the window right after typing no longer loses the last words of a post.
+- Native app: previewing a post that contains {%} no longer closes Relay, and the preview shows liquid tags and image placeholders inside code as written.
 - Security: an installed plugin can no longer stop Leak check, Calendar, Webhook or Discord from loading by claiming its name.
 - A short Buffer outage or rate limit no longer signs you out of Buffer.
 - Ticking a checklist item in the native app no longer changes a different one when the description has a checklist inside a table; those checklists now show with their boxes.
