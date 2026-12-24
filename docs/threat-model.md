@@ -214,6 +214,9 @@ user's secrets, or sends private projects to a model.
   ones typed into a plugin's settings form, go to the keychain, and their
   names are recorded so clearing Relay's data removes them. Other settings
   are saved encrypted with the plugin choices (`plugin-prefs.json`).
+- Plugin state that can't be read is never replaced (it holds the index
+  sequence number and installed plugins' hashes), and installed plugins stay
+  off until it can.
 - Events go only to plugins that list them in `listens`. Plane's events carry
   the board, so an installed plugin also needs `locked_data` to get them
   (`may_hear`, `native/src/plugins.rs`). Installing and Settings → Plugins say

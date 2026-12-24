@@ -51,27 +51,38 @@ func newIdeaLinks(path string) *ideaLinks {
 	return &ideaLinks{path: path, byIdea: map[string]IdeaLink{}}
 }
 
-func (l *ideaLinks) load() {
+// load reads the links once. Only a missing file means there are none; any
+// other failure is returned and tried again, so nothing is written over links
+// that couldn't be read.
+func (l *ideaLinks) load() error {
 	if l.loaded {
-		return
+		return nil
 	}
-	l.loaded = true
 	b, err := vault.ReadFile(l.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return
+		l.loaded = true
+		return nil
+	}
+	var list []IdeaLink
+	if err == nil {
+		err = json.Unmarshal(b, &list)
 	}
 	if err != nil {
 		ideaLog.Warn("could not read idea links", "error", err)
-		return
+		return fmt.Errorf("couldn't read the saved idea links (%s), so nothing is synced, to avoid duplicates: %w", filepath.Base(l.path), err)
 	}
-	var list []IdeaLink
-	if err := json.Unmarshal(b, &list); err != nil {
-		ideaLog.Warn("could not read idea links", "error", err)
-		return
-	}
+	l.loaded = true
 	for _, link := range list {
 		l.byIdea[link.IdeaID] = link
 	}
+	return nil
+}
+
+// check reports why the links can't be used, if they can't.
+func (l *ideaLinks) check() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.load()
 }
 
 func (l *ideaLinks) all() map[string]IdeaLink {
@@ -108,7 +119,9 @@ func (l *ideaLinks) forItem(itemID string) (IdeaLink, bool) {
 func (l *ideaLinks) add(link IdeaLink) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.load()
+	if err := l.load(); err != nil {
+		return err
+	}
 	l.byIdea[link.IdeaID] = link
 	list := make([]IdeaLink, 0, len(l.byIdea))
 	for _, v := range l.byIdea {
@@ -167,6 +180,9 @@ func (s *BufferService) ItemToIdea(ctx context.Context, orgID, projectID, itemID
 	if s.plane == nil {
 		return buffer.Idea{}, errors.New("Plane isn't available")
 	}
+	if err := s.links.check(); err != nil {
+		return buffer.Idea{}, err
+	}
 	if _, it, err := s.plane.shareable(projectID, itemID); err != nil {
 		return buffer.Idea{}, err
 	} else if link, ok := s.links.forItem(it.ID); ok {
@@ -204,6 +220,9 @@ func (s *BufferService) IdeaToItem(ctx context.Context, in IdeaToItemInput) (pla
 	}
 	if in.IdeaID == "" {
 		return plane.Item{}, errors.New("no idea to add")
+	}
+	if err := s.links.check(); err != nil {
+		return plane.Item{}, err
 	}
 	if link, ok := s.links.forIdea(in.IdeaID); ok {
 		return plane.Item{}, fmt.Errorf("this idea is already %s", link.Key)

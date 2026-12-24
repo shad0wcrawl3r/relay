@@ -19,6 +19,7 @@ that heading to the new version.
 - Security: Ship no longer runs programs named in the chosen repository's git settings.
 - A damaged config.toml no longer unlocks your private projects or gets overwritten: everything from Plane stays locked and Relay tells you.
 - Linux: one launch without the system keychain no longer creates a second encryption key that leaves saved data unreadable.
+- Saved idea links and plugin settings that can't be read are no longer replaced with empty ones.
 
 ## 0.1.4 — 2026-11-13
 

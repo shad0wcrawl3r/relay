@@ -154,6 +154,9 @@ pub struct Relay {
     /// Plugins turned off, their links and the flow editor's layout; None
     /// until the saved state has loaded, so a launch can't overwrite it.
     plugin_state: Option<plugins::State>,
+    /// The saved state couldn't be read, so installed plugins have no hash
+    /// record to be checked against: none may be turned on.
+    plugin_state_unreadable: bool,
     /// The flow editor's drag.
     flow: plugin_view::Editor,
     /// Installed plugins that are running.
@@ -278,6 +281,7 @@ impl Relay {
             transfer: Default::default(),
             store: Default::default(),
             plugin_state: None,
+            plugin_state_unreadable: false,
             flow: Default::default(),
             plugin_host: Default::default(),
             plugin_forms: Default::default(),
@@ -319,12 +323,20 @@ impl Relay {
             Some(core) => {
                 let get = core.get::<plugins::State>("PrefsService.GetPlugins", vec![]);
                 cx.spawn(async move |this, cx| {
-                    let mut state: plugins::State = get.await.unwrap_or_default();
+                    let read = get.await;
+                    let unreadable = read.as_ref().err().map(|e| format!("{e:#}"));
+                    let mut state: plugins::State = read.unwrap_or_default();
                     // RELAY_SPIKE_PLUGIN_ON=<id> turns an installed plugin on for this launch (for tests).
                     if let Ok(id) = std::env::var("RELAY_SPIKE_PLUGIN_ON") {
                         state.on.insert(id);
                     }
                     this.update(cx, |this, cx| {
+                        if let Some(e) = unreadable {
+                            // The defaults stand in: installed plugins stay
+                            // off, and relay-core refuses to save over the file.
+                            this.plugin_state_unreadable = true;
+                            this.toast(format!("{e}. Installed plugins stay off."), true, true, cx);
+                        }
                         plugins::apply(&state);
                         this.plugin_state = Some(state);
                         this.ensure_plugin_forms(cx);

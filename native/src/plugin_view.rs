@@ -286,6 +286,10 @@ fn paint_wire(origin: Point<Pixels>, from: (f32, f32), to: (f32, f32), color: Hs
 impl Relay {
     /// Turns a plugin on or off, and saves it.
     fn toggle_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.plugin_state_unreadable && plugins::catalog().get(id).is_some_and(|p| !p.builtin) {
+            self.toast("Relay couldn't read the saved plugin settings, so installed plugins stay off.", true, false, cx);
+            return;
+        }
         let Some(state) = self.plugin_state.as_mut() else { return };
         state.toggle(id);
         plugins::apply(state);
