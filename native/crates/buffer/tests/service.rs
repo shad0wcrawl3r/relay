@@ -30,10 +30,10 @@ impl Host for FakeRelay {
             .to_string();
         let mut posts = self.posts.lock().unwrap();
         match method {
-            "List" => Ok(posts
+            "List" => Ok(json!({"posts": posts
                 .values()
                 .map(|p| json!({"id": p["id"], "local": true, "promotions": p["promotions"].as_array().map_or(0, Vec::len)}))
-                .collect()),
+                .collect::<Vec<_>>()})),
             "Get" => posts.get(&id).cloned().ok_or("no such post".into()),
             "PublishedURL" => match posts.get(&id).map(|p| p["devtoUrl"].as_str().unwrap_or("").to_string()) {
                 Some(u) if !u.is_empty() => Ok(u.into()),
@@ -296,4 +296,16 @@ fn insights_from_both_services() {
         svc.handle("Insights", &[json!("p1"), json!(true)]).unwrap()["buffer"],
         "needs-key"
     );
+}
+
+#[test]
+fn a_linked_post_is_not_linked_twice() {
+    let (_f, relay, svc) = setup();
+    relay.posts.lock().unwrap().get_mut("p1").unwrap()["promotions"] =
+        json!([{"bufferId": "b1"}]);
+    assert_eq!(svc.promotion_index().unwrap()["b1"]["postId"], "p1");
+    let e = svc
+        .handle("LinkPromotion", &[json!("p1"), json!("b1")])
+        .unwrap_err();
+    assert!(e.to_string().contains("already linked"), "{e}");
 }

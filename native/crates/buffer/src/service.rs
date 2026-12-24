@@ -665,7 +665,7 @@ impl BufferService {
     pub fn promotion_index(&self) -> Result<BTreeMap<String, Value>, String> {
         let list = self.host.articles("List", vec![])?;
         let mut out = BTreeMap::new();
-        for row in list.as_array().into_iter().flatten() {
+        for row in list["posts"].as_array().into_iter().flatten() {
             if row["local"] != true || row["promotions"].as_i64().unwrap_or(0) == 0 {
                 continue;
             }
