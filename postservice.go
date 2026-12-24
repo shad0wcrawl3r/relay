@@ -30,6 +30,9 @@ type PostService struct {
 	remote   map[int]devto.Article
 	syncedAt time.Time
 	syncErr  string
+	// writes is held while a post file is read and written back, never
+	// across a request to Dev.to.
+	writes sync.Mutex
 	// plugin is set while the native app's Dev.to plugin owns posts and
 	// Dev.to: the methods other services use ask it (plugincall.go).
 	plugin pluginCaller
@@ -45,6 +48,20 @@ func (s *PostService) viaPlugin() pluginCaller {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.plugin
+}
+
+// change applies f to the post as it is on disk now. The editor may have
+// saved while a request was out, so the copy read before it is never written
+// back.
+func (s *PostService) change(id string, f func(*posts.Post)) (posts.Post, error) {
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	p, err := s.store.Get(id)
+	if err != nil {
+		return posts.Post{}, err
+	}
+	f(&p)
+	return s.store.Save(p)
 }
 
 // remoteArticle is Dev.to's copy of an article as last synced.
@@ -265,9 +282,12 @@ func (s *PostService) Save(p posts.Post) (posts.Post, error) {
 	}
 	// The editor autosaves its own copy, which may predate a promotion or a
 	// send; Go owns those fields.
+	s.writes.Lock()
+	defer s.writes.Unlock()
 	if old, err := s.store.Get(p.ID); err == nil {
 		p.Promotions = old.Promotions
 		p.DevtoHash = old.DevtoHash
+		p.DevtoID, p.DevtoURL, p.SentAt = old.DevtoID, old.DevtoURL, old.SentAt
 	}
 	saved, err := s.store.Save(p)
 	if err != nil {
@@ -280,6 +300,8 @@ func (s *PostService) Save(p posts.Post) (posts.Post, error) {
 
 func (s *PostService) Delete(id string) error {
 	postLog.Info("deleted", "id", id)
+	s.writes.Lock()
+	defer s.writes.Unlock()
 	return s.store.Delete(id)
 }
 
@@ -330,16 +352,17 @@ func (s *PostService) Send(ctx context.Context, id string, overwrite bool) (Send
 		return SendResult{}, err
 	}
 	devtoLog.Notice("sent", "id", id, "devto_id", a.ID, "overwrite", overwrite)
-	p.DevtoID, p.SentAt = a.ID, time.Now()
-	if a.URL != "" {
-		p.DevtoURL = a.URL
-	}
-	// What Dev.to now holds, as it reports it (it may normalise the text).
-	p.DevtoHash = fingerprint(a.Title, firstNonEmpty(a.BodyMarkdown, payload.BodyMarkdown))
 	s.mu.Lock()
 	s.remote[a.ID] = a
 	s.mu.Unlock()
-	saved, err := s.store.Save(p)
+	saved, err := s.change(id, func(p *posts.Post) {
+		p.DevtoID, p.SentAt = a.ID, time.Now()
+		if a.URL != "" {
+			p.DevtoURL = a.URL
+		}
+		// What Dev.to now holds, as it reports it (it may normalise the text).
+		p.DevtoHash = fingerprint(a.Title, firstNonEmpty(a.BodyMarkdown, payload.BodyMarkdown))
+	})
 	return SendResult{Post: saved}, err
 }
 
@@ -365,13 +388,14 @@ func (s *PostService) Publish(ctx context.Context, id string) (posts.Post, error
 		return posts.Post{}, err
 	}
 	devtoLog.Notice("published", "id", id, "devto_id", a.ID)
-	if a.URL != "" {
-		p.DevtoURL = a.URL
-	}
 	s.mu.Lock()
 	s.remote[a.ID] = a
 	s.mu.Unlock()
-	return s.store.Save(p)
+	return s.change(id, func(p *posts.Post) {
+		if a.URL != "" {
+			p.DevtoURL = a.URL
+		}
+	})
 }
 
 // articleBody is the article as Dev.to has it, falling back to the local copy.
@@ -450,12 +474,7 @@ func (s *PostService) RecordPromotion(id string, promo posts.Promotion) (posts.P
 		err := call(context.Background(), &p, "PostService.RecordPromotion", id, promo)
 		return p, err
 	}
-	p, err := s.store.Get(id)
-	if err != nil {
-		return posts.Post{}, err
-	}
-	p.Promotions = append(p.Promotions, promo)
-	return s.store.Save(p)
+	return s.change(id, func(p *posts.Post) { p.Promotions = append(p.Promotions, promo) })
 }
 
 // Series lists the series already in use, across local posts and Dev.to.
@@ -515,15 +534,16 @@ func (s *PostService) Unpublish(ctx context.Context, id string) (posts.Post, err
 		return posts.Post{}, err
 	}
 	devtoLog.Notice("unpublished", "id", id, "devto_id", a.ID)
-	if a.URL != "" {
-		p.DevtoURL = a.URL
-	}
 	s.mu.Lock()
 	if a.ID != 0 {
 		s.remote[a.ID] = a
 	}
 	s.mu.Unlock()
-	return s.store.Save(p)
+	return s.change(id, func(p *posts.Post) {
+		if a.URL != "" {
+			p.DevtoURL = a.URL
+		}
+	})
 }
 
 // DeleteURL is the page on Dev.to that deletes the article. Forem's API has
@@ -563,6 +583,7 @@ func (s *PostService) Unlink(id string) (posts.Post, error) {
 		return posts.Post{}, err
 	}
 	devtoLog.Notice("unlinked from Dev.to", "id", id, "devto_id", p.DevtoID)
-	p.DevtoID, p.DevtoURL, p.DevtoHash, p.SentAt, p.Promotions = 0, "", "", time.Time{}, nil
-	return s.store.Save(p)
+	return s.change(id, func(p *posts.Post) {
+		p.DevtoID, p.DevtoURL, p.DevtoHash, p.SentAt, p.Promotions = 0, "", "", time.Time{}, nil
+	})
 }

@@ -109,15 +109,15 @@ func (s *PostService) PullDevto(ctx context.Context, id string) (posts.Post, err
 	if !ok {
 		return posts.Post{}, errors.New("couldn't load Dev.to's copy; sync and try again")
 	}
-	p.Title = a.Title
 	// Dev.to's AI marker (or an old disclosure line) becomes the setting;
 	// when Dev.to doesn't say, the post keeps its own.
 	body, level := remoteBody(a.BodyMarkdown, a.AIDisclosureLevel)
-	p.Body = body
-	if level != "" {
-		p.AI = level
-	}
-	p.DevtoHash = fingerprint(a.Title, a.BodyMarkdown)
 	devtoLog.Notice("pulled from Dev.to", "id", id, "devto_id", p.DevtoID)
-	return s.store.Save(p)
+	return s.change(id, func(p *posts.Post) {
+		p.Title, p.Body = a.Title, body
+		if level != "" {
+			p.AI = level
+		}
+		p.DevtoHash = fingerprint(a.Title, a.BodyMarkdown)
+	})
 }

@@ -14,6 +14,7 @@ that heading to the new version.
 - Releases come with a signed checksum list (SHA256SUMS.minisig, a post-quantum signature), so you can check a download is the one Relay's CI built. SECURITY.md says how.
 - Security: an installed plugin can no longer take over Relay's own services, which would have handed it every plugin's keys and prompts.
 - A locked module stays locked when Plane fails to list modules; the sync fails instead of showing its items.
+- Text typed while a post is being sent, published or unpublished is no longer overwritten.
 
 ## 0.1.4 — 2026-11-13
 

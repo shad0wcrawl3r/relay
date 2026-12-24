@@ -26,6 +26,8 @@ type fakeForem struct {
 	articles map[int]*devto.Article
 	// puts records each PUT body, to check what an unpublish sends.
 	puts []map[string]any
+	// during runs once while the next write is out, before it's answered.
+	during func()
 }
 
 func newFakeForem(t *testing.T) *fakeForem {
@@ -45,6 +47,15 @@ func (f *fakeForem) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("api-key") != "test-key" {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
+	}
+	if r.Method != http.MethodGet {
+		f.mu.Lock()
+		during := f.during
+		f.during = nil
+		f.mu.Unlock()
+		if during != nil {
+			during()
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -272,5 +283,50 @@ func TestLegacyDisclosureMigrates(t *testing.T) {
 	}
 	if a := f.get(id); a.BodyMarkdown != "Body.\n" || a.AIDisclosureLevel != "some_ai" {
 		t.Fatalf("after re-send: body=%q level=%q", a.BodyMarkdown, a.AIDisclosureLevel)
+	}
+}
+
+func TestTextTypedWhileARequestIsOutSurvives(t *testing.T) {
+	f := newFakeForem(t)
+	store, err := posts.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &PostService{store: store, remote: map[int]devto.Article{}}
+	ctx := context.Background()
+	p, err := store.Save(posts.Post{Meta: posts.Meta{Title: "Slow"}, Body: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The editor autosaves its copy while the request is out.
+	typeDuring := func(text string) {
+		stale, _ := store.Get(p.ID)
+		f.during = func() {
+			stale.Body = text
+			if _, err := s.Save(stale); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	check := func(what string, got posts.Post, err error) {
+		t.Helper()
+		if err != nil || got.Body != "typed during "+what {
+			t.Fatalf("%s: body %q, err %v", what, got.Body, err)
+		}
+	}
+	typeDuring("typed during send")
+	sent, err := s.Send(ctx, p.ID, false)
+	check("send", sent.Post, err)
+	typeDuring("typed during publish")
+	got, err := s.Publish(ctx, p.ID)
+	check("publish", got, err)
+	typeDuring("typed during unpublish")
+	got, err = s.Unpublish(ctx, p.ID)
+	check("unpublish", got, err)
+
+	// A copy from before the send must not forget the article.
+	got.DevtoID, got.DevtoURL, got.SentAt = 0, "", time.Time{}
+	if saved, err := s.Save(got); err != nil || saved.DevtoID != sent.Post.DevtoID {
+		t.Fatalf("saved devtoId %d, err %v", saved.DevtoID, err)
 	}
 }

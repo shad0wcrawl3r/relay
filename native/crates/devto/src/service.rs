@@ -36,6 +36,9 @@ pub struct PostService {
     pub store: Store,
     forem: Forem,
     remote: Mutex<Remote>,
+    /// Held while a post file is read and written back; never across a
+    /// request to Dev.to.
+    writes: Mutex<()>,
     key: Key,
     log: Log,
 }
@@ -50,11 +53,24 @@ fn ok<T: Into<Value>>(v: T) -> Result<Value, String> {
 
 impl PostService {
     pub fn new(store: Store, forem: Forem, key: Key, log: Log) -> PostService {
-        PostService { store, forem, remote: Mutex::default(), key, log }
+        PostService { store, forem, remote: Mutex::default(), writes: Mutex::default(), key, log }
     }
 
     fn remote(&self) -> std::sync::MutexGuard<'_, Remote> {
         self.remote.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes a post as it is on disk now. The editor may have saved while
+    /// a request was out, so the copy read before it is never written back.
+    fn change(&self, id: &str, f: impl FnOnce(&mut Post)) -> Result<Post, String> {
+        let _g = self.writing();
+        let mut p = self.store.get(id)?;
+        f(&mut p);
+        self.store.save(p)
     }
 
     /// Answers `PostService.<method>`.
@@ -243,13 +259,15 @@ impl PostService {
         Ok(p)
     }
 
-    /// Saves the editor's copy. Promotions and the fingerprint are this
+    /// Saves the editor's copy. Promotions and the Dev.to fields are this
     /// side's: the editor's copy may predate a promotion or a send.
     pub fn save(&self, mut p: Post) -> Result<Post, String> {
         p.meta.tags.truncate(4);
+        let _g = self.writing();
         if let Ok(old) = self.store.get(&p.id) {
             p.meta.promotions = old.meta.promotions;
             p.meta.devto_hash = old.meta.devto_hash;
+            (p.meta.devto_id, p.meta.devto_url, p.meta.sent_at) = (old.meta.devto_id, old.meta.devto_url, old.meta.sent_at);
             // Keys a newer app wrote survive an editor save.
             for (k, v) in old.meta.extra {
                 p.meta.extra.entry(k).or_insert(v);
@@ -260,6 +278,7 @@ impl PostService {
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
         (self.log)("info", &format!("deleted post {id}"));
+        let _g = self.writing();
         self.store.delete(id)
     }
 
@@ -267,7 +286,7 @@ impl PostService {
     /// edited on Dev.to since the last send comes back as a drift, and
     /// nothing is sent, unless `overwrite`.
     pub fn send(&self, id: &str, overwrite: bool) -> Result<Value, String> {
-        let mut p = self.store.get(id)?;
+        let p = self.store.get(id)?;
         if p.meta.devto_id != 0
             && !overwrite
             && let Some(d) = self.check_drift(&p)?
@@ -284,22 +303,25 @@ impl PostService {
         };
         let a = sent.inspect_err(|_| (self.log)("warn", &format!("send of {id} failed")))?;
         (self.log)("notice", &format!("sent {id} as Dev.to article {}", a.id));
-        p.meta.devto_id = a.id;
-        p.meta.sent_at = Some(Timestamp::now());
-        if !a.url.is_empty() {
-            p.meta.devto_url = a.url.clone();
-        }
+        let (dev, url) = (a.id, a.url.clone());
         // What Dev.to now holds, as it reports it (it may normalise the text).
-        p.meta.devto_hash = drift::fingerprint(&a.title, first_non_empty(&[&a.body_markdown, &payload.body_markdown]));
+        let hash = drift::fingerprint(&a.title, first_non_empty(&[&a.body_markdown, &payload.body_markdown]));
         self.remote().articles.insert(a.id, a);
-        let saved = self.store.save(p)?;
+        let saved = self.change(id, |p| {
+            p.meta.devto_id = dev;
+            p.meta.sent_at = Some(Timestamp::now());
+            if !url.is_empty() {
+                p.meta.devto_url = url;
+            }
+            p.meta.devto_hash = hash;
+        })?;
         Ok(json!({ "post": post_json(&saved), "drift": null }))
     }
 
     /// Makes a post live, as it stands on Dev.to: the placeholder check
     /// reads Dev.to's copy, where images are usually swapped in.
     pub fn publish(&self, id: &str) -> Result<Post, String> {
-        let mut p = self.store.get(id)?;
+        let p = self.store.get(id)?;
         if p.meta.devto_id == 0 {
             return Err("send this post to Dev.to first".into());
         }
@@ -310,11 +332,13 @@ impl PostService {
         }
         let a = self.forem.publish(&(self.key)(), p.meta.devto_id)?;
         (self.log)("notice", &format!("published {id}"));
-        if !a.url.is_empty() {
-            p.meta.devto_url = a.url.clone();
-        }
+        let url = a.url.clone();
         self.remote().articles.insert(a.id, a);
-        self.store.save(p)
+        self.change(id, |p| {
+            if !url.is_empty() {
+                p.meta.devto_url = url;
+            }
+        })
     }
 
     /// The article as Dev.to has it, else the local copy.
@@ -349,9 +373,7 @@ impl PostService {
     }
 
     pub fn record_promotion(&self, id: &str, promo: Promotion) -> Result<Post, String> {
-        let mut p = self.store.get(id)?;
-        p.meta.promotions.push(promo);
-        self.store.save(p)
+        self.change(id, |p| p.meta.promotions.push(promo))
     }
 
     /// Series in use, across local posts and Dev.to.
@@ -363,19 +385,21 @@ impl PostService {
 
     /// Back to a Dev.to draft; only on the user's confirmed request.
     pub fn unpublish(&self, id: &str) -> Result<Post, String> {
-        let mut p = self.store.get(id)?;
+        let p = self.store.get(id)?;
         if p.meta.devto_id == 0 {
             return Err("this post isn't on Dev.to".into());
         }
         let a = self.forem.unpublish(&(self.key)(), p.meta.devto_id)?;
         (self.log)("notice", &format!("unpublished {id}"));
-        if !a.url.is_empty() {
-            p.meta.devto_url = a.url.clone();
-        }
+        let url = a.url.clone();
         if a.id != 0 {
             self.remote().articles.insert(a.id, a);
         }
-        self.store.save(p)
+        self.change(id, |p| {
+            if !url.is_empty() {
+                p.meta.devto_url = url;
+            }
+        })
     }
 
     /// Dev.to's page that deletes the article: the API can't.
@@ -393,12 +417,12 @@ impl PostService {
 
     /// Makes a post local again, forgetting its article and promotions.
     pub fn unlink(&self, id: &str) -> Result<Post, String> {
-        let mut p = self.store.get(id)?;
         (self.log)("notice", &format!("unlinked {id} from Dev.to"));
-        let m = &mut p.meta;
-        (m.devto_id, m.devto_url, m.devto_hash, m.sent_at) = (0, String::new(), String::new(), None);
-        m.promotions.clear();
-        self.store.save(p)
+        self.change(id, |p| {
+            let m = &mut p.meta;
+            (m.devto_id, m.devto_url, m.devto_hash, m.sent_at) = (0, String::new(), String::new(), None);
+            m.promotions.clear();
+        })
     }
 
     fn check_drift(&self, p: &Post) -> Result<Option<Drift>, String> {
@@ -422,21 +446,22 @@ impl PostService {
 
     /// Replaces Relay's title and body with Dev.to's copy.
     pub fn pull(&self, id: &str) -> Result<Post, String> {
-        let mut p = self.store.get(id)?;
+        let p = self.store.get(id)?;
         if p.meta.devto_id == 0 {
             return Err("this post isn't on Dev.to yet".into());
         }
         let _ = self.sync();
         let a = self.remote().articles.get(&p.meta.devto_id).cloned().ok_or("couldn't load Dev.to's copy; sync and try again")?;
         let (body, level) = disclosure::remote_body(&a.body_markdown, &a.ai_disclosure_level);
-        p.meta.title = a.title.clone();
-        p.body = body;
-        if !level.is_empty() {
-            p.meta.ai = level.to_string();
-        }
-        p.meta.devto_hash = drift::fingerprint(&a.title, &a.body_markdown);
         (self.log)("notice", &format!("pulled {id} from Dev.to"));
-        self.store.save(p)
+        self.change(id, |p| {
+            p.meta.title = a.title.clone();
+            p.body = body;
+            if !level.is_empty() {
+                p.meta.ai = level.to_string();
+            }
+            p.meta.devto_hash = drift::fingerprint(&a.title, &a.body_markdown);
+        })
     }
 }
 

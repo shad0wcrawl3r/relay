@@ -75,6 +75,38 @@ fn lifecycle() {
 }
 
 #[test]
+fn text_typed_while_a_request_is_out_survives() {
+    let f = fake();
+    let s = std::sync::Arc::new(service(&f));
+    let id = draft(&s, "Slow", "first", "none").id;
+    // The editor autosaves its copy while the request is out.
+    let type_during = |text: &'static str| {
+        let (s2, id2) = (s.clone(), id.clone());
+        let stale = s.store.get(&id).unwrap();
+        f.state.lock().unwrap().during = Some(Box::new(move || {
+            let mut p = stale;
+            assert_eq!(p.id, id2);
+            p.body = text.into();
+            s2.save(p).unwrap();
+        }));
+    };
+    type_during("typed during send");
+    let sent = s.send(&id, false).unwrap();
+    assert_eq!(sent["post"]["body"], "typed during send");
+    let dev = sent["post"]["devtoId"].as_i64().unwrap();
+    assert_eq!(f.get(dev).body_markdown, "first");
+    type_during("typed during publish");
+    assert_eq!(s.publish(&id).unwrap().body, "typed during publish");
+    type_during("typed during unpublish");
+    assert_eq!(s.unpublish(&id).unwrap().body, "typed during unpublish");
+
+    // A copy from before the send must not forget the article.
+    let mut stale = s.store.get(&id).unwrap();
+    (stale.meta.devto_id, stale.meta.devto_url, stale.meta.sent_at) = (0, String::new(), None);
+    assert_eq!(s.save(stale).unwrap().meta.devto_id, dev);
+}
+
+#[test]
 fn just_sent_draft_isnt_gone() {
     let f = fake();
     let s = service(&f);

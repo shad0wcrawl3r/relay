@@ -15,6 +15,8 @@ pub struct Fake {
     pub next: i64,
     pub articles: BTreeMap<i64, Article>,
     pub puts: Vec<Map<String, Value>>,
+    /// Runs once while the next write is out, before it's answered.
+    pub during: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub struct Forem_ {
@@ -64,6 +66,12 @@ pub fn fake() -> Forem_ {
                 .and_then(|v| v.get("article").and_then(Value::as_object).cloned())
                 .unwrap_or_default();
             let path = req.url().split('?').next().unwrap_or("").trim_start_matches("/api").to_string();
+            if req.method().as_str() != "GET" {
+                let during = st.lock().unwrap().during.take();
+                if let Some(during) = during {
+                    during();
+                }
+            }
             let mut f = st.lock().unwrap();
             let (code, out) = match (req.method().as_str(), path.as_str()) {
                 ("GET", "/articles/me/all") => (200, serde_json::to_string(&f.articles.values().collect::<Vec<_>>()).unwrap()),
