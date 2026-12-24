@@ -145,6 +145,12 @@ pub fn failed_text(rows: &[Value]) -> String {
     if n == 1 { format!("A Buffer post failed.{why}") } else { format!("{n} Buffer posts failed.{why}") }
 }
 
+/// The failures not reported before, from the plugin's
+/// `{"all": [...], "new": [...]}`.
+fn new_failures(data: &Value) -> Vec<Value> {
+    data["new"].as_array().cloned().unwrap_or_default()
+}
+
 /// Whether a post can still be edited: not sent, sending or failed.
 pub fn editable(p: &Value) -> bool {
     matches!(str_of(p, "status"), "scheduled" | "draft" | "needs_approval")
@@ -405,7 +411,7 @@ impl Relay {
         match name {
             "buffer:signin" => self.guide_buffer_link(data.as_str().unwrap_or(""), cx),
             "buffer:failed" => {
-                let rows = data.as_array().cloned().unwrap_or_default();
+                let rows = new_failures(data);
                 if rows.is_empty() {
                     return;
                 }
@@ -1108,6 +1114,14 @@ fn centered(child: impl IntoElement) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_post_event_alerts() {
+        let row = json!({"id": "e1", "channelService": "linkedin", "error": "token expired"});
+        let rows = new_failures(&json!({"all": [row.clone()], "new": [row]}));
+        assert_eq!(failed_text(&rows), "A Buffer post failed. LinkedIn: token expired");
+        assert!(new_failures(&json!({"all": [], "new": []})).is_empty());
+    }
 
     #[test]
     fn what_can_be_edited() {

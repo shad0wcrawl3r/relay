@@ -127,6 +127,35 @@ fn local(u: &url::Url) -> bool {
     }
 }
 
+/// The events a hook sends for one event from Relay. Buffer's plugin reports
+/// failures as `{"all": [...], "new": [...]}`: each new one is sent on its
+/// own, with only the fields templates document.
+pub fn payloads(t: Trigger, data: Value) -> Vec<Value> {
+    if t != Trigger::BufferFailed {
+        return vec![data];
+    }
+    data["new"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let service = p["channelService"].as_str().unwrap_or("");
+            json!({"id": p["id"], "channel": channel_name(service), "service": service, "error": p["error"]})
+        })
+        .collect()
+}
+
+fn channel_name(service: &str) -> String {
+    match service {
+        "linkedin" => "LinkedIn".into(),
+        "youtube" => "YouTube".into(),
+        "tiktok" => "TikTok".into(),
+        "googlebusiness" => "Google Business".into(),
+        "" => "Buffer".into(),
+        s => s[..1].to_uppercase() + &s[1..],
+    }
+}
+
 /// What a template sees: the event's fields, plus `event` and `now`.
 pub fn context(event: &str, data: &Value) -> Value {
     let mut c = match data {
@@ -429,6 +458,17 @@ mod tests {
         let (b, t) = body(&hook(Format::Form, "{{ title }}"), "devto:published", &published()).unwrap();
         assert_eq!((b.as_str(), t), ("text=Hello+%22world%22", "application/x-www-form-urlencoded"));
         let (b, _) = body(&hook(Format::Text, ""), "buffer:failed", &json!({"channel": "LinkedIn", "error": "token expired"})).unwrap();
+        assert_eq!(b, "A Buffer post failed on LinkedIn: token expired");
+    }
+
+    #[test]
+    fn each_new_buffer_failure_is_its_own_event() {
+        // The shape the Buffer plugin emits (check_failed).
+        let row = |id: &str| json!({"id": id, "organizationId": "o1", "channelId": "c1", "channelService": "linkedin", "dueAt": "", "error": "token expired", "errorHelp": ""});
+        let got = payloads(Trigger::BufferFailed, json!({"all": [row("old"), row("e1"), row("e2")], "new": [row("e1"), row("e2")]}));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], json!({"id": "e1", "channel": "LinkedIn", "service": "linkedin", "error": "token expired"}));
+        let (b, _) = body(&hook(Format::Text, ""), "buffer:failed", &got[1]).unwrap();
         assert_eq!(b, "A Buffer post failed on LinkedIn: token expired");
     }
 

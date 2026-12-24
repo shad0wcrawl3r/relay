@@ -22,6 +22,7 @@ that heading to the new version.
 - Saved idea links and plugin settings that can't be read are no longer replaced with empty ones.
 - Terminal: sessions with a lot of coloured output can be reattached again (the oldest scrollback is left out when it doesn't fit).
 - Security: updates are installed only when the release's checksum list carries Relay's signature.
+- Failed Buffer posts alert again, and webhooks name the channel and the error for each one.
 
 ## 0.1.4 — 2026-11-13
 

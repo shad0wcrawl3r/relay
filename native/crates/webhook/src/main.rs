@@ -4,16 +4,16 @@
 use std::sync::{Arc, Mutex};
 
 use relay_plugin::sdk::{self, Ctx};
-use relay_webhook::{Hook, Outcome, Trigger, body, deliver, hooks, sample};
+use relay_webhook::{Hook, Outcome, Trigger, body, deliver, hooks, payloads, sample};
 use serde_json::{Map, Value, json};
 
 /// Delivers in the background so Relay never waits on a slow service.
-fn send_all(c: &Ctx, targets: Vec<Hook>, event: &'static str, data: Value, test: bool) {
+fn send_all(c: &Ctx, targets: Vec<Hook>, event: &'static str, items: Vec<Value>, test: bool) {
     let c = c.clone();
     std::thread::spawn(move || {
-        for h in targets {
-            let outcome = match body(&h, event, &data) {
-                Ok((b, ct)) => deliver(&h, &b, ct, &std::thread::sleep),
+        for (data, h) in items.iter().flat_map(|d| targets.iter().map(move |h| (d, h))) {
+            let outcome = match body(h, event, data) {
+                Ok((b, ct)) => deliver(h, &b, ct, &std::thread::sleep),
                 Err(e) => Outcome::Failed(e),
             };
             // Slot and status only: never the URL or the body.
@@ -54,7 +54,7 @@ fn main() {
                 };
                 let targets: Vec<Hook> = configured(c).into_iter().filter(|h| h.on == t).collect();
                 if !targets.is_empty() {
-                    send_all(c, targets, t.event(), args.get(1).cloned().unwrap_or(Value::Null), false);
+                    send_all(c, targets, t.event(), payloads(t, args.get(1).cloned().unwrap_or(Value::Null)), false);
                 }
                 Ok(Value::Null)
             }
@@ -70,7 +70,7 @@ fn main() {
                 }
                 let n = targets.len();
                 // As if an article had been published, whatever each hook is for.
-                send_all(c, targets, "devto:published", sample(), true);
+                send_all(c, targets, "devto:published", vec![sample()], true);
                 Ok(json!(format!("Sending a test to {n} webhook{}.", if n == 1 { "" } else { "s" })))
             }
             m if m.starts_with("Relay.") => Ok(Value::Null),

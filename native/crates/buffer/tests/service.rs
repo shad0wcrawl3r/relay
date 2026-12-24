@@ -16,6 +16,7 @@ struct FakeRelay {
     posts: Mutex<HashMap<String, Value>>,
     stored: Mutex<HashMap<String, Vec<u8>>>,
     events: Mutex<Vec<String>>,
+    payloads: Mutex<Vec<(String, Value)>>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -51,7 +52,8 @@ impl Host for FakeRelay {
             _ => Err(format!("articles.{method} isn't offered")),
         }
     }
-    fn emit(&self, event: &str, _: Value) {
+    fn emit(&self, event: &str, data: Value) {
+        self.payloads.lock().unwrap().push((event.into(), data));
         self.events.lock().unwrap().push(event.into());
     }
     fn open_url(&self, _: &str) -> Result<(), String> {
@@ -242,6 +244,10 @@ fn failed_posts_are_reported_once() {
         .extend([acct(), failed(), acct(), failed()]);
     svc.watch_once();
     svc.watch_once();
+    let sent = relay.payloads.lock().unwrap();
+    let sent: Vec<&Value> = sent.iter().filter(|(e, _)| e == "buffer:failed").map(|(_, d)| d).collect();
+    assert_eq!(sent[0]["new"][0]["id"], "e1");
+    assert_eq!(sent[0]["new"][0]["error"], "token expired");
     assert_eq!(
         relay
             .events
