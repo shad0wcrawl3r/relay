@@ -33,6 +33,7 @@ that heading to the new version.
 - A plugin from the index no longer runs if what it asks to use was changed on disk after you installed it.
 - A web page or another program can no longer interrupt a Plane sign-in by opening its local address.
 - Security: Plane descriptions and comments can no longer restyle Relay, show a form or load images from the internet (images show as their description).
+- Security: an installed plugin can no longer fake Relay's Dev.to, Buffer or Plane events to make Discord or webhooks post.
 
 ## 0.1.4 — 2026-11-13
 

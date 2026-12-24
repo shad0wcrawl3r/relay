@@ -428,6 +428,15 @@ mod tests {
     }
 
     #[test]
+    fn builtin_events_are_reserved() {
+        for p in base().plugins() {
+            for e in &p.manifest.emits {
+                assert!(relay_plugin::manifest::reserved_event(e), "add {e}'s area to RESERVED_EVENT_AREAS");
+            }
+        }
+    }
+
+    #[test]
     fn plane_events_need_locked_data() {
         let m = |extra: &str| {
             Manifest::parse(&format!(

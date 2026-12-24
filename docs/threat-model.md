@@ -256,6 +256,11 @@ user's secrets, or sends private projects to a model.
   (`may_hear`, `native/src/plugins.rs`). Installing and Settings → Plugins say
   in words what a plugin hears and which other plugins it uses (`requires`),
   since neither is a permission.
+- A plugin sends only the events in its `emits`, and listeners aren't told who
+  sent one. The `devto:`, `buffer:` and `plane:` areas are Relay's own: an
+  installed plugin that declares one isn't installed or loaded
+  (`RESERVED_EVENT_AREAS`, `relay-plugin/src/manifest.rs`), so it can't make
+  the Discord or Webhook plugin post as if Relay had published something.
 - Prompts go through `ai.Client.Complete`. A plugin that may hold Plane data
   (it can read locked data, listens to Plane's events, or needs what the
   Plane plugin provides) has its prompts treated as Plane content: private

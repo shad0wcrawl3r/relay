@@ -66,7 +66,8 @@ that was dropped.)
   `logs`, `notify`.
 - `provides`: capabilities, for example `articles`.
 - `emits` and `listens`: event names (`area:name`, lowercase), for example
-  `plane:snapshot`.
+  `plane:snapshot`. The `buffer:`, `devto:` and `plane:` areas are Relay's own:
+  only built-in plugins may emit them.
 - `requires`: `{capability, optional}`. If a required capability has no
   provider, the plugin is disabled, with the reason shown.
 - `contributes`:

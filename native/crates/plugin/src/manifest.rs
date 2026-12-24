@@ -145,6 +145,15 @@ pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     Some((a, b, c))
 }
 
+/// The event areas of Relay's own plugins. Listeners aren't told who sent an
+/// event, so only a built-in may declare one of these in `emits`.
+pub const RESERVED_EVENT_AREAS: [&str; 3] = ["buffer", "devto", "plane"];
+
+/// Whether `e` is in one of Relay's own event areas.
+pub fn reserved_event(e: &str) -> bool {
+    e.split_once(':').is_some_and(|(area, _)| RESERVED_EVENT_AREAS.contains(&area))
+}
+
 /// Whether `e` is a lowercase `area:name` event name.
 fn valid_event(e: &str) -> bool {
     let ok = |part: &str| {
@@ -252,6 +261,11 @@ impl Manifest {
             if !valid_event(e) {
                 return Err(format!("bad event name {e:?}"));
             }
+        }
+
+        // Third parties can't pose as Relay's own plugins.
+        if !builtin && let Some(e) = self.emits.iter().find(|e| reserved_event(e)) {
+            return Err(format!("only Relay's own plugins can emit {e:?}"));
         }
 
         // third-party views restriction
@@ -406,6 +420,21 @@ mod tests {
         m.id = "bad".to_string();
         let err = m.validate(false, "0.1.0").unwrap_err();
         assert_eq!(err, "bad plugin id \"bad\"");
+    }
+
+    #[test]
+    fn third_parties_cant_emit_relays_events() {
+        for event in ["devto:draft", "devto:published", "devto:milestone", "buffer:failed", "buffer:new", "plane:snapshot"] {
+            let mut m = base();
+            m.emits = vec!["echo:said".into(), event.into()];
+            assert_eq!(m.validate(false, "0.1.0").unwrap_err(), format!("only Relay's own plugins can emit {event:?}"));
+            m.validate(true, "0.1.0").unwrap();
+        }
+        // Hearing them is fine, as is an area that only starts like one.
+        let mut m = base();
+        m.listens = vec!["devto:published".into(), "buffer:failed".into()];
+        m.emits = vec!["devtools:said".into()];
+        m.validate(false, "0.1.0").unwrap();
     }
 
     #[test]
