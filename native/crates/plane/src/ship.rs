@@ -197,7 +197,9 @@ pub fn git_commits(dir: &str, since: Timestamp, until: Timestamp) -> Result<Vec<
     }
     let child = Command::new("git")
         // Nothing the repository's config names is run for a log.
-        .args(["-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", dir, "log", "--no-merges", "--reverse"])
+        .args(["-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", dir, "log", "--no-merges", "--reverse", "--no-show-signature"])
+        // Nor fetched: in a partial clone a fetch runs the config's ssh command.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .arg(format!("--since={}", rfc3339(since)))
         .arg(format!("--until={}", rfc3339(until)))
         .args(["--date=short", "--format=%h%x1f%ad%x1f%s"])

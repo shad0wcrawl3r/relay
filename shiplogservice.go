@@ -178,9 +178,13 @@ func gitCommits(ctx context.Context, dir string, since, until time.Time) ([]Ship
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, git, "-C", dir, "log", "--no-merges", "--reverse",
+	// Nothing the repository's config names is run for a log.
+	cmd := exec.CommandContext(ctx, git, "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
+		"-C", dir, "log", "--no-merges", "--reverse", "--no-show-signature",
 		"--since="+since.Format(time.RFC3339), "--until="+until.Format(time.RFC3339),
 		"--date=short", "--format=%h%x1f%ad%x1f%s")
+	// Nor fetched: in a partial clone a fetch runs the config's ssh command.
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

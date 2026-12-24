@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -129,5 +132,44 @@ func TestShipLeavesOutBufferBoard(t *testing.T) {
 	q := ShipLogQuery{Since: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), Until: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), ProjectIDs: []string{"bp"}}
 	if items, skipped := finishedItems(snap, q); len(items) != 0 || skipped != 0 {
 		t.Fatalf("finishedItems = %v, %d; want none", items, skipped)
+	}
+}
+
+// A repository's config can name a program to check signatures with; reading
+// its log must not run it.
+func TestGitCommitsRunsNothingTheRepositoryNames(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script")
+	}
+	dir, tools := t.TempDir(), t.TempDir()
+	marker, program := filepath.Join(tools, "ran"), filepath.Join(tools, "gpg")
+	// Signs with a made-up signature, and leaves a mark when asked to verify.
+	script := "#!/bin/sh\ncase \"$*\" in\n*--verify*) touch '" + marker + "' ;;\n" +
+		"*) cat >/dev/null; echo '[GNUPG:] SIG_CREATED ' >&2\n" +
+		"printf -- '-----BEGIN PGP SIGNATURE-----\\nx\\n-----END PGP SIGNATURE-----\\n' ;;\nesac\n"
+	if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"config", "user.name", "T"},
+		{"config", "user.email", "t@example.com"},
+		{"config", "gpg.program", program},
+		{"commit", "-q", "--allow-empty", "-S", "-m", "signed"},
+		{"config", "log.showSignature", "true"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	got, err := gitCommits(context.Background(), dir, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	if err != nil || len(got) != 1 || got[0].Subject != "signed" {
+		t.Fatalf("commits %+v, err %v", got, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the repository's gpg.program ran")
 	}
 }
