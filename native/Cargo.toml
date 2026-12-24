@@ -38,6 +38,8 @@ foreign-types = "0.5"
 opt-level = 2
 
 [dev-dependencies]
+# To check html.rs numbers checklist items as the plugin that ticks them does.
+relay-plane = { path = "crates/plane" }
 minisign = "0.7"
 ttf-parser = "0.25.1"
 

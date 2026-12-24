@@ -11,6 +11,7 @@ that heading to the new version.
 
 - Security: an installed plugin can no longer stop Leak check, Calendar, Webhook or Discord from loading by claiming its name.
 - A short Buffer outage or rate limit no longer signs you out of Buffer.
+- Ticking a checklist item in the native app no longer changes a different one when the description has a checklist inside a table; those checklists now show with their boxes.
 - Two copies of Relay signed in to Plane no longer knock each other's sign-in out.
 - Ollama and LM Studio on another machine work when given just their address (or Ollama's /api path); Relay used to get "404" for every request.
 - Releases come with a signed checksum list (SHA256SUMS.minisig, a post-quantum signature), so you can check a download is the one Relay's CI built. SECURITY.md says how.

@@ -16,7 +16,8 @@ pub enum Block {
     Heading(u8, Inline),
     List { ordered: bool, items: Vec<Vec<Block>> },
     /// Plane's checklist: `ul[data-type=taskList] > li[data-type=taskItem]`.
-    /// `index` counts items document-wide, as SetTask does in Go.
+    /// `index` is its place among every task item in the document, drawn or
+    /// not, which is how SetTask finds it in the HTML.
     Task { index: usize, checked: bool, body: Vec<Block> },
     Code(String),
     Quote(Vec<Block>),
@@ -44,11 +45,17 @@ pub struct Mark {
 
 pub fn parse(html: &str) -> Vec<Block> {
     let doc = Html::parse_fragment(html);
-    let mut tasks = 0;
-    blocks(doc.root_element(), &mut tasks)
+    // Numbered from the whole document, so that items the walk below skips or
+    // flattens to text don't shift the ones after them.
+    let tasks: Vec<ElementRef> = doc.root_element().descendants().filter_map(ElementRef::wrap).filter(is_task_item).collect();
+    blocks(doc.root_element(), &tasks)
 }
 
-fn blocks(el: ElementRef, tasks: &mut usize) -> Vec<Block> {
+fn is_task_item(el: &ElementRef) -> bool {
+    el.value().name() == "li" && el.value().attr("data-type") == Some("taskItem")
+}
+
+fn blocks<'a>(el: ElementRef<'a>, tasks: &[ElementRef<'a>]) -> Vec<Block> {
     let mut out = Vec::new();
     let mut loose = Inline::default();
     let flush = |loose: &mut Inline, out: &mut Vec<Block>| {
@@ -72,9 +79,12 @@ fn blocks(el: ElementRef, tasks: &mut usize) -> Vec<Block> {
             "ul" if e.value().attr("data-type") == Some("taskList") => {
                 flush(&mut loose, &mut out);
                 for li in e.children().filter_map(ElementRef::wrap).filter(|li| li.value().name() == "li") {
+                    // Without a number SetTask can't find it, so it gets no box.
+                    let Some(index) = tasks.iter().position(|t| *t == li) else {
+                        out.extend(blocks(li, tasks));
+                        continue;
+                    };
                     let checked = li.value().attr("data-checked") == Some("true");
-                    let index = *tasks;
-                    *tasks += 1;
                     // The text is in the li's <div>; the <label> holds the checkbox.
                     let body_el = li.children().filter_map(ElementRef::wrap).find(|c| c.value().name() == "div").unwrap_or(li);
                     out.push(Block::Task { index, checked, body: blocks(body_el, tasks) });
@@ -94,7 +104,9 @@ fn blocks(el: ElementRef, tasks: &mut usize) -> Vec<Block> {
             "blockquote" => Some(Block::Quote(blocks(e, tasks))),
             "hr" => Some(Block::Rule),
             "img" | "image-component" => Some(Block::Image(e.value().attr("alt").unwrap_or("image").to_string())),
-            "div" | "section" | "label" => {
+            // A table has no grid here: its cells are drawn one after another,
+            // so that what's in them keeps its shape and checklists can be ticked.
+            "div" | "section" | "label" | "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" => {
                 flush(&mut loose, &mut out);
                 out.extend(blocks(e, tasks));
                 None
@@ -407,6 +419,45 @@ mod tests {
         assert!(p.text.contains("WebGL renderer"));
         assert!(p.spans.iter().any(|(_, m)| m.code));
         assert!(!p.links.is_empty());
+    }
+
+    /// Every box drawn, as (index, text).
+    fn boxes(bs: &[Block], out: &mut Vec<(usize, String)>) {
+        for b in bs {
+            match b {
+                Block::Task { index, body, .. } => {
+                    let Some(Block::Para(p)) = body.first() else { panic!("task without text: {body:?}") };
+                    out.push((*index, p.text.trim().to_string()));
+                    boxes(body, out);
+                }
+                Block::List { items, .. } => items.iter().for_each(|i| boxes(i, out)),
+                Block::Quote(i) => boxes(i, out),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn task_indices_match_set_task() {
+        let list = |text: &str| {
+            format!(r#"<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><div><p>{text}</p></div></li></ul>"#)
+        };
+        // In a table, and in an element whose contents are only shown as text.
+        let html = format!(
+            "<table><tbody><tr><th>{}</th><td>{}</td></tr></tbody></table><figure>{}</figure>{}",
+            list("A"),
+            list("B"),
+            list("hidden"),
+            list("C"),
+        );
+        let mut drawn = Vec::new();
+        boxes(&parse(&html), &mut drawn);
+        assert_eq!(drawn.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["A", "B", "C"]);
+        for (index, text) in drawn {
+            let next = relay_plane::checklist::set_task(&html, index as i64, true).unwrap();
+            let ticked = next.split("<li ").find(|li| li.contains(r#"data-checked="true""#)).unwrap();
+            assert!(ticked.contains(&format!("<p>{text}</p>")), "box {text} (index {index}) ticked {ticked}");
+        }
     }
 
     #[test]
