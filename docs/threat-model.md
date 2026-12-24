@@ -355,7 +355,9 @@ user's secrets, or sends private projects to a model.
   user picked: an article published, a draft sent to Dev.to, an article
   passing a views milestone (100, 500, 1,000…), or a failed Buffer post.
   The Dev.to plugin remembers which milestones it announced (article IDs
-  and numbers, vault-encrypted), and its first look announces nothing. Dev.to's events carry the article's ID, title, description,
+  and numbers, vault-encrypted), and its first look announces nothing: that
+  is the first list from a successful sync, never one made before Dev.to was
+  fetched. Dev.to's events carry the article's ID, title, description,
   tags, series, canonical and public links, never the body; Buffer's carry
   IDs, the channel and the error, never post text. The Buffer plugin
   remembers which failures it announced (post IDs and due times,

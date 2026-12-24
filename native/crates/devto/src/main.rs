@@ -17,9 +17,12 @@ const KEY: &str = "relay:devto-api-key";
 /// Emits `devto:milestone` for articles that passed a new view count, and
 /// remembers it in the vault (IDs and numbers only).
 fn milestones(c: &Ctx, seen: &Mutex<Option<Option<BTreeMap<i64, i64>>>>, list: &serde_json::Value) {
-    const VAULT: &str = "milestones";
+    const VAULT: &str = "milestones-synced";
+    // Earlier versions' key (events::restore).
+    const OLD: &str = "milestones";
     let mut g = seen.lock().unwrap_or_else(|e| e.into_inner());
-    let state = g.get_or_insert_with(|| c.vault_get(VAULT).ok().flatten().and_then(|b| serde_json::from_slice(&b).ok()));
+    let load = |key| c.vault_get(key).ok().flatten();
+    let state = g.get_or_insert_with(|| relay_devto::events::restore(load(VAULT).as_deref(), load(OLD).as_deref()));
     let before = state.clone();
     let events = relay_devto::events::milestones(state, list);
     if *state != before
@@ -73,7 +76,7 @@ fn main() {
                 {
                     let _ = c.emit(event, data);
                 }
-                if let ("List", Ok(v)) = (m, &r) {
+                if let ("List" | "Sync", Ok(v)) = (m, &r) {
                     milestones(c, &seen, v);
                 }
                 r
