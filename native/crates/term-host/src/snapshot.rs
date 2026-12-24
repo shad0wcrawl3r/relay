@@ -12,7 +12,16 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
+/// What fits in one Snapshot frame, after its kind byte and session ID.
+const BUDGET: usize = term_proto::MAX_FRAME - 1 - term_proto::ID_LEN;
+
 pub fn snapshot<T>(term: &Term<T>, title: Option<&str>) -> Vec<u8> {
+    snapshot_within(term, title, BUDGET)
+}
+
+/// The snapshot, dropping the oldest scrollback lines that don't fit in
+/// `budget` bytes: colourful output repeats its codes at every style change.
+fn snapshot_within<T>(term: &Term<T>, title: Option<&str>, budget: usize) -> Vec<u8> {
     let mut out = String::from("\x1bc"); // RIS: start from a clean terminal
     let grid = term.grid();
     let mode = *term.mode();
@@ -21,14 +30,9 @@ pub fn snapshot<T>(term: &Term<T>, title: Option<&str>) -> Vec<u8> {
 
     if mode.contains(TermMode::ALT_SCREEN) {
         out.push_str("\x1b[?1049h");
-    } else {
-        // Scrollback first. Clearing the screen afterwards moves what's still
-        // visible into the scrollback too, in alacritty as in xterm.js.
-        for line in -history..0 {
-            row(&mut out, grid, Line(line));
-            out.push_str("\x1b[0m\r\n");
-        }
     }
+    // Where the scrollback goes, once the rest has been measured.
+    let top = out.len();
     out.push_str("\x1b[H\x1b[2J");
     for line in 0..screen {
         let _ = write!(out, "\x1b[{};1H", line + 1);
@@ -61,6 +65,23 @@ pub fn snapshot<T>(term: &Term<T>, title: Option<&str>) -> Vec<u8> {
         // Control characters would end the OSC early.
         let t: String = t.chars().filter(|c| !c.is_control()).collect();
         let _ = write!(out, "\x1b]2;{t}\x07");
+    }
+    // Scrollback, newest line first until the budget is spent. Clearing the
+    // screen after it moves what's still visible into the scrollback too, in
+    // alacritty as in xterm.js.
+    if !mode.contains(TermMode::ALT_SCREEN) {
+        let mut left = budget.saturating_sub(out.len());
+        let mut lines = vec![];
+        for line in (-history..0).rev() {
+            let mut s = String::new();
+            row(&mut s, grid, Line(line));
+            s.push_str("\x1b[0m\r\n");
+            let Some(rest) = left.checked_sub(s.len()) else { break };
+            left = rest;
+            lines.push(s);
+        }
+        lines.reverse();
+        out.insert_str(top, &lines.concat());
     }
     out.into_bytes()
 }
@@ -235,6 +256,25 @@ mod tests {
         assert_eq!(a.grid().cursor.point, b.grid().cursor.point);
         assert_eq!(*a.mode() & !TermMode::LINE_WRAP, *b.mode() & !TermMode::LINE_WRAP);
         assert!(b.mode().contains(TermMode::BRACKETED_PASTE | TermMode::APP_CURSOR));
+    }
+
+    #[test]
+    fn colourful_scrollback_still_fits_one_frame() {
+        let mut t = Term::new(Config { scrolling_history: 3000, ..Default::default() }, &Size(200, 5), VoidListener);
+        let mut out = vec![];
+        for line in 0..3000u32 {
+            for col in 0..199u32 {
+                out.extend(format!("\x1b[38;2;{};{};{}mx", line % 256, col % 256, (line + col) % 256).bytes());
+            }
+            out.extend(format!("\r\nline {line};\r\n").bytes());
+        }
+        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut t, &out);
+        let snap = snapshot(&t, Some("t"));
+        assert!(snap.len() <= BUDGET && snap.len() > BUDGET / 2, "{}", snap.len());
+        let text = String::from_utf8_lossy(&snap);
+        assert!(text.contains("line 2999;") && !text.contains("line 0;"), "the newest lines are kept");
+        let frame = term_proto::Frame::Snapshot { id: "0123456789ab".into(), data: snap };
+        frame.write_to(&mut std::io::sink()).unwrap();
     }
 
     #[test]

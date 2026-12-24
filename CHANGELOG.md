@@ -20,6 +20,7 @@ that heading to the new version.
 - A damaged config.toml no longer unlocks your private projects or gets overwritten: everything from Plane stays locked and Relay tells you.
 - Linux: one launch without the system keychain no longer creates a second encryption key that leaves saved data unreadable.
 - Saved idea links and plugin settings that can't be read are no longer replaced with empty ones.
+- Terminal: sessions with a lot of coloured output can be reattached again (the oldest scrollback is left out when it doesn't fit).
 
 ## 0.1.4 — 2026-11-13
 

@@ -129,7 +129,13 @@ fn serve(stream: UnixStream, hub: Arc<Hub>) {
             // shares a write and nothing waits in the buffer.
             let mut next = Some(first);
             while let Some(f) = next {
-                if f.write_to(&mut w).is_err() {
+                if let Err(e) = f.write_to(&mut w) {
+                    // Closed, so the UI doesn't wait on a connection nothing
+                    // is written to; it's told why first when it can be.
+                    eprintln!("relay-term-host: can't write to the UI: {e}");
+                    let why = ToUi::Error { req: None, message: format!("the terminal connection was closed: {e}") };
+                    let _ = Frame::control(&why).write_to(&mut w).and_then(|_| w.flush());
+                    let _ = w.get_ref().shutdown(std::net::Shutdown::Both);
                     return;
                 }
                 next = rx.try_recv().ok();
