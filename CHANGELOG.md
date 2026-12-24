@@ -9,6 +9,7 @@ that heading to the new version.
 
 ## Unreleased
 
+- The editor no longer loses the last words typed when you switch posts or start a new one while it's saving, or shows "Saved" before they are.
 - Security: an installed plugin can no longer stop Leak check, Calendar, Webhook or Discord from loading by claiming its name.
 - A short Buffer outage or rate limit no longer signs you out of Buffer.
 - Ticking a checklist item in the native app no longer changes a different one when the description has a checklist inside a table; those checklists now show with their boxes.

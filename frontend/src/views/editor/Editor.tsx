@@ -86,6 +86,10 @@ export function Editor({
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const latest = useRef<Post | null>(null);
   latest.current = post;
+  // Edits made to the open post, and how many of them are on disk. The save
+  // state alone can't tell: a save that returns may predate newer typing.
+  const edits = useRef(0);
+  const savedEdits = useRef(0);
 
   const refreshList = useCallback(() => PostService.List().then(setList).catch(() => {}), []);
 
@@ -105,11 +109,13 @@ export function Editor({
     const p = latest.current;
     if (!p) return null;
     setSave({ kind: "saving" });
+    const included = edits.current;
     try {
       const saved = await PostService.Save(p);
       // Keep any keystrokes made while the save was in flight.
       setPost((cur) => (cur && cur.id === saved.id ? { ...cur, updatedAt: saved.updatedAt } : cur));
-      setSave({ kind: "saved", at: Date.now() });
+      savedEdits.current = Math.max(savedEdits.current, included);
+      if (included === edits.current) setSave({ kind: "saved", at: Date.now() });
       refreshList();
       return saved;
     } catch (err) {
@@ -118,11 +124,25 @@ export function Editor({
     }
   }, [refreshList]);
 
+  /** Saves until nothing typed is left unsaved, before the open post is
+   * replaced. False when a save failed: the post must then stay open. */
+  const settle = useCallback(async () => {
+    while (edits.current !== savedEdits.current) {
+      if (!(await flush())) return false;
+    }
+    return true;
+  }, [flush]);
+
   const open = useCallback(
     async (id: string) => {
-      if (latest.current && save.kind !== "saved") await flush();
       try {
-        const p = await PostService.Get(id);
+        let p: Post;
+        // Typing can go on while the other post loads: save that too, and
+        // load again in case it was this same post.
+        do {
+          if (!(await settle())) return;
+          p = await PostService.Get(id);
+        } while (edits.current !== savedEdits.current);
         setPost(p);
         savePref(LAST_POST_KEY, p.id);
         setSave({ kind: "saved", at: Date.now() });
@@ -132,7 +152,7 @@ export function Editor({
         fail("Couldn't open post", err);
       }
     },
-    [flush, refreshList, save.kind, toast],
+    [settle, refreshList, toast],
   );
 
   useEffect(() => {
@@ -158,6 +178,9 @@ export function Editor({
 
   const change = (patch: Partial<Post>) => {
     setPost((p) => (p ? { ...p, ...patch } : p));
+    // Also now, so a save started before the next render includes this edit.
+    if (latest.current) latest.current = { ...latest.current, ...patch };
+    edits.current++;
     setSave({ kind: "dirty" });
     clearTimeout(timer.current);
     timer.current = setTimeout(flush, 600);
@@ -175,10 +198,13 @@ export function Editor({
   }, [flush]);
 
   const newPost = async () => {
-    if (latest.current && save.kind !== "saved") await flush();
+    if (!(await settle())) return;
     try {
       const p = await PostService.Create();
+      // Typing can go on while the post is created. It's listed either way.
+      if (!(await settle())) return refreshList();
       setPost(p);
+      setSave({ kind: "saved", at: Date.now() });
       setMode("edit");
       refreshList();
     } catch (err) {
@@ -302,6 +328,9 @@ export function Editor({
     try {
       const pulled = await PostService.PullDevto(post.id);
       setPost(pulled);
+      // Whatever was typed here has just been replaced.
+      clearTimeout(timer.current);
+      savedEdits.current = edits.current;
       setSave({ kind: "saved", at: Date.now() });
       setDrift(null);
       refreshList();
@@ -318,8 +347,11 @@ export function Editor({
     if (!post) return;
     const { id } = post;
     const title = post.title.trim() || "Untitled post";
-    await flush();
+    await settle();
     clearTimeout(timer.current);
+    // Nothing more is saved to a deleted post, even if that save failed.
+    savedEdits.current = edits.current;
+    latest.current = null;
     pendingDeletes.set(
       id,
       setTimeout(() => {
