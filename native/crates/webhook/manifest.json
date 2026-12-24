@@ -2,7 +2,7 @@
   "id": "relay.webhook",
   "name": "Webhooks",
   "publisher": "Relay",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "min_relay": "0.1.4",
   "exec": "relay-webhook",
   "services": ["WebhookService"],
