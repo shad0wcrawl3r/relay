@@ -38,6 +38,11 @@ pub struct LeakReview {
     pub then: Pending,
 }
 
+/// The 1-based line of byte `at` in `text`.
+fn line_of(text: &str, at: usize) -> usize {
+    text[..at].matches('\n').count() + 1
+}
+
 /// Mentions of lockable projects: their item keys (KEY-123) and names.
 pub fn private_mentions(text: &str, projects: &[Project]) -> Vec<Value> {
     let mut out = vec![];
@@ -49,7 +54,7 @@ pub fn private_mentions(text: &str, projects: &[Project]) -> Vec<Value> {
             && let Ok(re) = regex::Regex::new(&format!(r"\b{}-\d+\b", regex::escape(ident)))
             && let Some(m) = re.find(text)
         {
-            hit = Some((m.start(), m.as_str().to_string()));
+            hit = Some((line_of(text, m.start()), m.as_str().to_string()));
         }
         let name = p.name.trim().to_lowercase();
         if hit.is_none() && name.chars().count() >= 4 {
@@ -59,16 +64,17 @@ pub fn private_mentions(text: &str, projects: &[Project]) -> Vec<Value> {
                 let before = lower[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
                 let after = lower[at + name.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
                 if before && after {
-                    hit = Some((at, p.name.clone()));
+                    // `at` indexes `lower`: lowercasing can change byte lengths.
+                    hit = Some((line_of(&lower, at), p.name.clone()));
                     break;
                 }
                 from = at + name.len().max(1);
             }
         }
-        if let Some((at, found)) = hit {
+        if let Some((line, found)) = hit {
             out.push(json!({
                 "kind": "private-project", "label": format!("Names a private Plane project ({})", p.name),
-                "line": text[..at].matches('\n').count() + 1, "excerpt": found,
+                "line": line, "excerpt": found,
             }));
         }
     }
@@ -221,6 +227,14 @@ mod tests {
 
     fn project(ident: &str, name: &str, private: bool) -> Project {
         Project { identifier: ident.into(), name: name.into(), private, ..Default::default() }
+    }
+
+    #[test]
+    fn lowercasing_that_grows_text_does_not_panic() {
+        // Each İ is 2 bytes, and 3 once lowercased.
+        let ps = [project("TEACH", "Teaching", true)];
+        let f = private_mentions(&format!("{}\n teaching", "İ".repeat(20)), &ps);
+        assert_eq!(f[0]["line"], 2);
     }
 
     #[test]

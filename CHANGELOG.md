@@ -25,6 +25,7 @@ that heading to the new version.
 - Failed Buffer posts alert again, and webhooks name the channel and the error for each one.
 - A failed Plane sync now shows only the status, and never names a private project.
 - A Buffer post already linked to an article is no longer offered or linked a second time.
+- Leak check no longer crashes on some Unicode text.
 
 ## 0.1.4 — 2026-11-13
 
