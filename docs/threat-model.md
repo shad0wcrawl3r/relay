@@ -84,6 +84,10 @@ loopback port. The flow (`internal/buffer/oauth.go`,
   secret is in the keychain (`buffer-client-secret`) and is sent only to
   Buffer's token endpoint. Each token records the app it was issued to and
   refreshes only with that app; switching apps signs out.
+- A refused refresh deletes the saved Buffer sign-in only when the token
+  endpoint says the grant is over: a 400 or 401 with `invalid_grant`,
+  `invalid_client` or `unauthorized_client`. Other failures keep it, and a
+  429 there starts the same wait as one from the API.
 - Plane redirects to a fixed loopback port (47821 by default). A request with
   a wrong state, or with neither a state nor an installation ID, is ignored
   and Relay keeps waiting. Plane may not echo the state on installs, so an

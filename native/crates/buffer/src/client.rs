@@ -26,6 +26,8 @@ pub const SCOPE: &str = "posts:read posts:write ideas:read ideas:write account:r
 /// Renew a token this long before Buffer would reject it.
 const REFRESH_SKEW: SignedDuration = SignedDuration::from_secs(60);
 const DEFAULT_RETRY_AFTER: SignedDuration = SignedDuration::from_secs(60);
+/// Token endpoint errors (on a 400 or 401) that mean signing in again.
+const GRANT_OVER: [&str; 3] = ["invalid_grant", "invalid_client", "unauthorized_client"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Token {
@@ -60,7 +62,7 @@ pub enum Error {
     RateLimited(Timestamp),
     /// A personal API key Buffer refused.
     BadKey,
-    /// The token endpoint refused (code, description).
+    /// Buffer refused the grant or the sign-in (code, description).
     Refused(String, String),
     /// A GraphQL reply with errors, and whatever data came with them.
     Query {
@@ -236,6 +238,23 @@ impl Client {
         *self.limited_until.lock().unwrap() = None;
     }
 
+    /// Starts the wait a 429 asked for and returns when it ends.
+    fn limit(&self, retry: Option<&str>) -> Timestamp {
+        let until = retry_after(retry, Timestamp::now());
+        let mut l = self.limited_until.lock().unwrap();
+        if l.is_none_or(|cur| until > cur) {
+            *l = Some(until);
+        }
+        (self.log)(
+            "warn",
+            &format!(
+                "rate limited for {}s",
+                until.as_second() - Timestamp::now().as_second()
+            ),
+        );
+        until
+    }
+
     /// Whether a sign-in is stored. No network calls.
     pub fn connected(&self) -> bool {
         let mut t = self.token.lock().unwrap();
@@ -308,6 +327,10 @@ impl Client {
                 return Err(Error::NotConnected);
             }
         }
+        // A 429 may have arrived while this call waited for the token.
+        if let Some(until) = self.rate_limit() {
+            return Err(Error::RateLimited(until));
+        }
         let (id, secret) = self.app_for(&t);
         match self.redeem(
             &id,
@@ -350,7 +373,8 @@ impl Client {
         }
     }
 
-    /// Exchanges a code or refresh token at the token endpoint.
+    /// Exchanges a code or refresh token at the token endpoint. Only
+    /// `Refused` means the grant is over; anything else may pass.
     pub(crate) fn redeem(
         &self,
         client_id: &str,
@@ -368,6 +392,11 @@ impl Client {
             .send_form(f)
             .map_err(|e| Error::Other(format!("could not reach Buffer: {e}")))?;
         let status = resp.status().as_u16();
+        if status == 429 {
+            let header = resp.headers().get("Retry-After");
+            let until = self.limit(header.and_then(|v| v.to_str().ok()));
+            return Err(Error::RateLimited(until));
+        }
         let body = resp
             .body_mut()
             .with_config()
@@ -377,8 +406,16 @@ impl Client {
         let v: Value = serde_json::from_str(&body)
             .map_err(|_| Error::Other(format!("unexpected reply from Buffer (HTTP {status})")))?;
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        if !s("error").is_empty() {
-            return Err(Error::Refused(s("error"), s("error_description")));
+        let code = s("error");
+        if matches!(status, 400 | 401) && GRANT_OVER.contains(&code.as_str()) {
+            return Err(Error::Refused(code, s("error_description")));
+        }
+        if !code.is_empty() {
+            let desc = s("error_description");
+            let sep = if desc.is_empty() { "" } else { ": " };
+            return Err(Error::Other(format!(
+                "Buffer couldn't issue a token (HTTP {status}: {code}{sep}{desc})"
+            )));
         }
         if status != 200 || s("access_token").is_empty() {
             return Err(Error::Other(format!(
@@ -463,23 +500,8 @@ impl Client {
                 return Err(Retry::Fail(Error::NotConnected));
             }
             429 => {
-                let until = retry_after(
-                    resp.headers()
-                        .get("Retry-After")
-                        .and_then(|v| v.to_str().ok()),
-                    Timestamp::now(),
-                );
-                let mut l = self.limited_until.lock().unwrap();
-                if l.is_none_or(|cur| until > cur) {
-                    *l = Some(until);
-                }
-                (self.log)(
-                    "warn",
-                    &format!(
-                        "rate limited for {}s",
-                        until.as_second() - Timestamp::now().as_second()
-                    ),
-                );
+                let header = resp.headers().get("Retry-After");
+                let until = self.limit(header.and_then(|v| v.to_str().ok()));
                 return Err(Retry::Fail(Error::RateLimited(until)));
             }
             _ => {}

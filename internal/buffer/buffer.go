@@ -79,8 +79,8 @@ type tokenResponse struct {
 	ErrorDesc    string `json:"error_description"`
 }
 
-// oauthError is a refusal from the token endpoint, as opposed to a failure to
-// reach it.
+// oauthError is Buffer refusing the grant or the sign-in, as opposed to a
+// failure that may pass.
 type oauthError struct{ code, desc string }
 
 func (e *oauthError) Error() string {
@@ -121,6 +121,18 @@ func (c *Client) RateLimit() (time.Time, bool) {
 	c.limitMu.Lock()
 	defer c.limitMu.Unlock()
 	return c.limitedUntil, time.Now().Before(c.limitedUntil)
+}
+
+// limit starts the wait a 429 asked for.
+func (c *Client) limit(retry string) *RateLimited {
+	until := retryAfter(retry, time.Now())
+	c.limitMu.Lock()
+	if until.After(c.limitedUntil) {
+		c.limitedUntil = until
+	}
+	c.limitMu.Unlock()
+	log.Warn("rate limited", "retry_in", time.Until(until).Round(time.Second).String())
+	return &RateLimited{Until: until}
 }
 
 type Client struct {
@@ -290,6 +302,10 @@ func (c *Client) valid(ctx context.Context) (*Token, error) {
 		c.token = nil
 		return nil, ErrNotConnected
 	}
+	// A 429 may have arrived while this call waited for the token.
+	if until, limited := c.RateLimit(); limited {
+		return nil, &RateLimited{Until: until}
+	}
 	id, secret := c.appFor(t)
 	next, err := c.redeem(ctx, id, secret, url.Values{
 		"grant_type":    {"refresh_token"},
@@ -337,6 +353,20 @@ func (c *Client) replaced(bearer string) bool {
 // errReplaced is a 401 for a token another Relay has since replaced.
 var errReplaced = errors.New("buffer: token replaced by another instance")
 
+// grantOver reports whether a token endpoint reply means signing in again.
+func grantOver(status int, code string) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnauthorized {
+		return false
+	}
+	switch code {
+	case "invalid_grant", "invalid_client", "unauthorized_client":
+		return true
+	}
+	return false
+}
+
+// redeem exchanges a code or refresh token at the token endpoint. Only an
+// *oauthError means the grant is over; anything else may pass.
 func (c *Client) redeem(ctx context.Context, clientID, secret string, form url.Values) (*Token, error) {
 	form.Set("client_id", clientID)
 	if secret != "" {
@@ -352,6 +382,9 @@ func (c *Client) redeem(ctx context.Context, clientID, secret string, form url.V
 		return nil, fmt.Errorf("could not reach Buffer: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, c.limit(resp.Header.Get("Retry-After"))
+	}
 	var tr tokenResponse
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
@@ -360,8 +393,15 @@ func (c *Client) redeem(ctx context.Context, clientID, secret string, form url.V
 	if err := json.Unmarshal(body, &tr); err != nil {
 		return nil, fmt.Errorf("unexpected reply from Buffer (HTTP %d)", resp.StatusCode)
 	}
-	if tr.Error != "" {
+	if grantOver(resp.StatusCode, tr.Error) {
 		return nil, &oauthError{tr.Error, tr.ErrorDesc}
+	}
+	if tr.Error != "" {
+		desc := tr.ErrorDesc
+		if desc != "" {
+			desc = ": " + desc
+		}
+		return nil, fmt.Errorf("Buffer couldn't issue a token (HTTP %d: %s%s)", resp.StatusCode, tr.Error, desc)
 	}
 	if resp.StatusCode != http.StatusOK || tr.AccessToken == "" {
 		return nil, fmt.Errorf("unexpected reply from Buffer (HTTP %d)", resp.StatusCode)
@@ -444,14 +484,7 @@ func (c *Client) send(ctx context.Context, bearer string, personal bool, query s
 		c.signedOut()
 		return ErrNotConnected
 	case http.StatusTooManyRequests:
-		until := retryAfter(resp.Header.Get("Retry-After"), time.Now())
-		c.limitMu.Lock()
-		if until.After(c.limitedUntil) {
-			c.limitedUntil = until
-		}
-		c.limitMu.Unlock()
-		log.Warn("rate limited", "retry_in", time.Until(until).Round(time.Second).String())
-		return &RateLimited{Until: until}
+		return c.limit(resp.Header.Get("Retry-After"))
 	}
 	var body struct {
 		Data   json.RawMessage `json:"data"`

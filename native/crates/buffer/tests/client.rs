@@ -72,6 +72,67 @@ fn a_refused_refresh_signs_out() {
 }
 
 #[test]
+fn a_passing_token_error_keeps_the_sign_in() {
+    for (status, code) in [
+        (500, "server_error"),
+        (503, "temporarily_unavailable"),
+        (503, "invalid_grant"),
+        (400, "invalid_request"),
+    ] {
+        let f = fake();
+        let store = Shared::default();
+        store.put(&token("old", "r1", 10));
+        f.state
+            .lock()
+            .unwrap()
+            .token_replies
+            .push((status, json!({ "error": code })));
+        let c = client(&f, &store);
+        let err = c.query("q", Value::Null).unwrap_err();
+        assert!(matches!(err, Error::Other(_)), "{status} {code}: {err:?}");
+        assert_eq!(store.token().unwrap().refresh_token, "r1");
+    }
+}
+
+#[test]
+fn every_end_of_grant_signs_out() {
+    for (status, code) in [(401, "invalid_client"), (400, "unauthorized_client")] {
+        let f = fake();
+        let store = Shared::default();
+        store.put(&token("old", "r1", 10));
+        f.state
+            .lock()
+            .unwrap()
+            .token_replies
+            .push((status, json!({ "error": code })));
+        let c = client(&f, &store);
+        assert_eq!(c.query("q", Value::Null), Err(Error::NotConnected));
+        assert!(store.token().is_none());
+    }
+}
+
+#[test]
+fn a_rate_limited_refresh_keeps_the_sign_in_and_waits() {
+    let f = fake();
+    let store = Shared::default();
+    store.put(&token("old", "r1", 10));
+    f.state
+        .lock()
+        .unwrap()
+        .token_replies
+        .push((429, json!({"error": "rate_limited"})));
+    let c = client(&f, &store);
+    for _ in 0..2 {
+        assert!(matches!(
+            c.query("q", Value::Null),
+            Err(Error::RateLimited(_))
+        ));
+    }
+    assert_eq!(f.state.lock().unwrap().token_forms.len(), 1);
+    assert_eq!(store.token().unwrap().refresh_token, "r1");
+}
+
+#[test]
 fn a_token_another_instance_rotated_is_used() {
     let f = fake();
     let store = Shared::default();

@@ -241,6 +241,75 @@ func TestRefusedRefreshAsksForSignIn(t *testing.T) {
 	}
 }
 
+func TestPassingTokenErrorKeepsSignIn(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{500, "server_error"},
+		{503, "temporarily_unavailable"},
+		{503, "invalid_grant"},
+		{400, "invalid_request"},
+	} {
+		c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			fmt.Fprintf(w, `{"error":%q}`, tc.code)
+		}, nil)
+		seed(t, c, Token{AccessToken: "stale", RefreshToken: "old", Expiry: time.Now().Add(-time.Hour)})
+		if _, err := c.valid(context.Background()); err == nil || errors.Is(err, ErrNotConnected) {
+			t.Errorf("%d %s: err = %v", tc.status, tc.code, err)
+		}
+		if !c.Connected() || stored(t).RefreshToken != "old" {
+			t.Errorf("%d %s: sign-in dropped", tc.status, tc.code)
+		}
+	}
+}
+
+func TestEveryEndOfGrantSignsOut(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{{401, "invalid_client"}, {400, "unauthorized_client"}} {
+		c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			fmt.Fprintf(w, `{"error":%q}`, tc.code)
+		}, nil)
+		seed(t, c, Token{RefreshToken: "spent", Expiry: time.Now().Add(-time.Hour)})
+		if _, err := c.valid(context.Background()); !errors.Is(err, ErrNotConnected) {
+			t.Errorf("%s: err = %v", tc.code, err)
+		}
+		if c.Connected() {
+			t.Errorf("%s: token kept", tc.code)
+		}
+	}
+}
+
+func TestRateLimitedRefreshKeepsSignInAndWaits(t *testing.T) {
+	var calls atomic.Int32
+	c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"error":"rate_limited"}`)
+	}, nil)
+	seed(t, c, Token{AccessToken: "stale", RefreshToken: "old", Expiry: time.Now().Add(-time.Hour)})
+	for range 2 {
+		var limited *RateLimited
+		if _, err := c.valid(context.Background()); !errors.As(err, &limited) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if until, ok := c.RateLimit(); !ok || time.Until(until) < 100*time.Second {
+		t.Errorf("wait until %v; Retry-After ignored", until)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("asked %d times during the wait", calls.Load())
+	}
+	if !c.Connected() {
+		t.Error("signed out by a rate limit")
+	}
+}
+
 func TestAccount(t *testing.T) {
 	c := newClient(t, nil, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer good" {
