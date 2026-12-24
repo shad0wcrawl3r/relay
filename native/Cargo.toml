@@ -38,6 +38,8 @@ foreign-types = "0.5"
 opt-level = 2
 
 [dev-dependencies]
+# A headless app, to test what runs on quit.
+gpui = { version = "0.3.0", features = ["test-support"] }
 # To check html.rs numbers checklist items as the plugin that ticks them does.
 relay-plane = { path = "crates/plane" }
 minisign = "0.7"

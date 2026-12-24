@@ -521,7 +521,11 @@ impl Relay {
         cx.spawn(async move |this, cx| {
             let res = call.await;
             this.update(cx, |this, cx| match res {
-                Ok(_) => cx.quit(),
+                Ok(_) => {
+                    // Saving the open post would write it back.
+                    this.posts = None;
+                    cx.quit();
+                }
                 Err(e) => {
                     if let Some(s) = this.settings.as_mut() {
                         s.clearing = false;

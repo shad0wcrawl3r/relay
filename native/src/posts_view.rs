@@ -569,9 +569,10 @@ impl Relay {
         Some(p)
     }
 
-    /// Saves the open post if it changed. The task resolves to the saved
-    /// post, or None when saving failed.
-    pub(crate) fn save_post(&mut self, cx: &mut Context<Self>) -> Option<gpui::Task<Option<Value>>> {
+    /// Sends PostService.Save if the open post has anything unsaved (edits,
+    /// a save still out, or one that failed): its id, the edit count sent,
+    /// and Go's reply.
+    fn start_save(&mut self, cx: &mut Context<Self>) -> Option<(String, u64, impl Future<Output = anyhow::Result<Value>> + use<>)> {
         let core = self.plane.core.clone()?;
         let p = self.edited_post(cx)?;
         let o = self.posts.as_mut()?.open.as_mut()?;
@@ -579,10 +580,30 @@ impl Relay {
             return None;
         }
         o.save = Save::Saving;
-        let edits = o.edits;
         let id = str_of(&p, "id").to_string();
+        let edits = o.edits;
         let call = core.call("PostService.Save", vec![p]);
         cx.notify();
+        Some((id, edits, call))
+    }
+
+    /// The last save, for quitting. It awaits the reply itself, not through
+    /// a gpui task: GPUI blocks the main thread while it waits, so no task
+    /// would run.
+    pub(crate) fn save_post_on_quit(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        let save = self.start_save(cx);
+        async move {
+            if let Some((_, _, call)) = save {
+                // Nothing left to show a failure in.
+                let _ = call.await;
+            }
+        }
+    }
+
+    /// Saves the open post if it changed. The task resolves to the saved
+    /// post, or None when saving failed.
+    pub(crate) fn save_post(&mut self, cx: &mut Context<Self>) -> Option<gpui::Task<Option<Value>>> {
+        let (id, edits, call) = self.start_save(cx)?;
         Some(cx.spawn(async move |this, cx| {
             let res = call.await;
             this.update(cx, |this, cx| {

@@ -31,6 +31,7 @@ mod plugins;
 mod plane;
 mod posts_view;
 mod prefs;
+mod quit;
 mod settings;
 mod settings_publishing;
 mod settings_privacy;
@@ -250,15 +251,16 @@ impl Relay {
             }
         })
         .detach();
-        // Quitting (⌘Q, the menu, closing the window) ends the shells; a
-        // crash doesn't call this, so they survive one.
-        cx.on_app_quit(|this: &mut Relay, _| {
+        // Quitting (⌘Q, the menu, closing the window) saves the open post
+        // and ends the shells; a crash doesn't call this, so they survive one.
+        let view = cx.entity();
+        quit::on_quit(cx, view, |this: &mut Relay, cx| {
+            let save = this.save_post_on_quit(cx);
             if let Some(h) = &this.term.host {
                 h.shutdown();
             }
-            async {}
-        })
-        .detach();
+            save
+        });
         let mut relay = Self {
             route: Route::Terminal,
             rail: false,
@@ -388,7 +390,12 @@ impl Relay {
             while let Ok(ev) = events.recv().await {
                 // Clear all data: the core is shutting down; so does the app.
                 if ev.name == "app:quit" {
-                    this.update(cx, |_, cx| cx.quit()).ok();
+                    this.update(cx, |this, cx| {
+                        // Saving the open post would write it back.
+                        this.posts = None;
+                        cx.quit();
+                    })
+                    .ok();
                     break;
                 }
                 if ev.name == "update:available" {
