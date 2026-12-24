@@ -138,7 +138,7 @@ func (s *BufferService) metrics(ctx context.Context, postID string, ids []string
 // covers reports whether cached metrics answer for ids. A promotion made
 // since they were fetched isn't in them, and would show as deleted.
 func covers(m map[string]buffer.PostMetrics, ids []string) bool {
-	for _, id := range ids[:min(len(ids), buffer.MaxMetricsPosts)] {
+	for _, id := range ids {
 		if _, ok := m[id]; !ok {
 			return false
 		}

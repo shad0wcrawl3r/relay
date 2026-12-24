@@ -28,6 +28,39 @@ func TestPostMetricsBatchesAndParses(t *testing.T) {
 	}
 }
 
+// More than MaxMetricsPosts are asked about in batches, not cut off.
+func TestPostMetricsAsksInBatches(t *testing.T) {
+	requests := 0
+	c := newClient(t, nil, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var req gqlRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		data := map[string]any{}
+		for i := range len(req.Variables) {
+			id := req.Variables[fmt.Sprintf("in%d", i)].(map[string]any)["id"]
+			data[fmt.Sprintf("p%d", i)] = map[string]any{"id": id, "metrics": []any{}, "metricsUpdatedAt": nil}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	})
+	seed(t, c, Token{AccessToken: "ok", Expiry: time.Now().Add(time.Hour)})
+	var ids []string
+	for i := range MaxMetricsPosts + 10 {
+		ids = append(ids, fmt.Sprintf("b%d", i))
+	}
+	m, err := c.PostMetrics(context.Background(), "", ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 || len(m) != len(ids) {
+		t.Fatalf("requests = %d, results = %d", requests, len(m))
+	}
+	for _, id := range ids {
+		if !m[id].Found {
+			t.Fatalf("%s reported as gone", id)
+		}
+	}
+}
+
 func TestPostMetricsWithoutScopeNeedsKey(t *testing.T) {
 	c, _ := captureVars(t, `{"errors":[{"message":"Missing required scope: insightsRead"}]}`)
 	if _, err := c.PostMetrics(context.Background(), "", []string{"a"}); !errors.Is(err, ErrNoInsights) {

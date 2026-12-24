@@ -372,6 +372,33 @@ fn a_promotion_made_after_insights_is_not_shown_as_deleted() {
 }
 
 #[test]
+fn insights_cover_more_than_fifty_promotions() {
+    let (f, relay, svc) = setup();
+    let ids: Vec<String> = (0..60).map(|i| format!("b{i}")).collect();
+    relay.posts.lock().unwrap().get_mut("p1").unwrap()["promotions"] =
+        ids.iter().map(|id| json!({"bufferId": id})).collect();
+    let row = |id: &str| json!({"id": id, "metrics": [], "metricsUpdatedAt": null});
+    let batch = |ids: &[String]| {
+        ok_data(Value::Object(
+            ids.iter().enumerate().map(|(i, id)| (format!("p{i}"), row(id))).collect(),
+        ))
+    };
+    f.state.lock().unwrap().api_replies.extend([batch(&ids[..50]), batch(&ids[50..])]);
+    let i = svc
+        .handle("Insights", &[json!("p1"), json!(false)])
+        .unwrap();
+    let promos = i["promotions"].as_array().unwrap();
+    assert_eq!(promos.len(), 60);
+    // The newest ten used to show as deleted from Buffer.
+    assert!(promos.iter().all(|p| p["found"] == true), "{promos:?}");
+    assert_eq!(f.state.lock().unwrap().api.len(), 2);
+    // Cached, all sixty of them.
+    svc.handle("Insights", &[json!("p1"), json!(false)])
+        .unwrap();
+    assert_eq!(f.state.lock().unwrap().api.len(), 2);
+}
+
+#[test]
 fn a_linked_post_is_not_linked_twice() {
     let (_f, relay, svc) = setup();
     relay.posts.lock().unwrap().get_mut("p1").unwrap()["promotions"] =

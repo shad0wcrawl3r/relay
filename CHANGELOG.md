@@ -37,6 +37,7 @@ that heading to the new version.
 - A web page or another program can no longer interrupt a Plane sign-in by opening its local address.
 - Security: Plane descriptions and comments can no longer restyle Relay, show a form or load images from the internet (images show as their description).
 - Security: an installed plugin can no longer fake Relay's Dev.to, Buffer or Plane events to make Discord or webhooks post.
+- Insights: an article promoted more than 50 times shows every promotion's numbers; the newest ones used to show as deleted from Buffer.
 
 ## 0.1.4 — 2026-11-13
 

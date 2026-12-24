@@ -33,15 +33,29 @@ type PostMetrics struct {
 // ErrNoInsights means Buffer won't show metrics to this sign-in.
 var ErrNoInsights = errors.New("Buffer doesn't share post metrics with this sign-in")
 
-// MaxMetricsPosts is how many posts one PostMetrics call asks about.
+// MaxMetricsPosts is how many posts one metrics request asks about.
 const MaxMetricsPosts = 50
 
-// PostMetrics reads the metrics of up to 50 posts in one request. key is a
-// personal API key; empty uses the OAuth sign-in.
+// PostMetrics reads the metrics of every post in ids, MaxMetricsPosts per
+// request. key is a personal API key; empty uses the OAuth sign-in.
 func (c *Client) PostMetrics(ctx context.Context, key string, ids []string) (map[string]PostMetrics, error) {
-	if len(ids) > MaxMetricsPosts {
-		ids = ids[:MaxMetricsPosts]
+	out := map[string]PostMetrics{}
+	for len(ids) > 0 {
+		n := min(len(ids), MaxMetricsPosts)
+		m, err := c.postMetrics(ctx, key, ids[:n])
+		if err != nil {
+			return nil, err
+		}
+		for id, pm := range m {
+			out[id] = pm
+		}
+		ids = ids[n:]
 	}
+	return out, nil
+}
+
+// postMetrics asks about up to MaxMetricsPosts posts in one request.
+func (c *Client) postMetrics(ctx context.Context, key string, ids []string) (map[string]PostMetrics, error) {
 	out := map[string]PostMetrics{}
 	if len(ids) == 0 {
 		return out, nil

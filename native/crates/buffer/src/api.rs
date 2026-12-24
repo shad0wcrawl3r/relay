@@ -432,14 +432,27 @@ pub fn refused_insights(e: &Error) -> bool {
 }
 
 impl Client {
-    /// Metrics of up to 50 posts in one query, by Buffer ID (PostMetrics
-    /// JSON). `key` is the personal API key, or empty for the sign-in.
+    /// Metrics of every post in `ids`, by Buffer ID (PostMetrics JSON),
+    /// asking about [`MAX_METRICS_POSTS`] per query. `key` is the personal
+    /// API key, or empty for the sign-in.
     pub fn post_metrics(
         &self,
         key: &str,
         ids: &[String],
     ) -> Result<serde_json::Map<String, Value>, Error> {
-        let ids = &ids[..ids.len().min(MAX_METRICS_POSTS)];
+        let mut out = serde_json::Map::new();
+        for batch in ids.chunks(MAX_METRICS_POSTS) {
+            out.extend(self.post_metrics_batch(key, batch)?);
+        }
+        Ok(out)
+    }
+
+    /// Metrics of up to [`MAX_METRICS_POSTS`] posts in one query.
+    fn post_metrics_batch(
+        &self,
+        key: &str,
+        ids: &[String],
+    ) -> Result<serde_json::Map<String, Value>, Error> {
         let mut out = serde_json::Map::new();
         if ids.is_empty() {
             return Ok(out);
