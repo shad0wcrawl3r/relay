@@ -2,10 +2,13 @@ package vault
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
+	"github.com/shad0wcrawl3r/relay/internal/keychain"
 	"github.com/zalando/go-keyring"
 )
 
@@ -59,5 +62,38 @@ func TestKeyPersistsInKeychain(t *testing.T) {
 	Reset() // a new process: key must come back from the keychain
 	if pt, err := Open(a, "l"); err != nil || string(pt) != "x" {
 		t.Fatalf("%q %v", pt, err)
+	}
+}
+
+// Linux, one launch without the Secret Service: no second key.
+func TestUnreachableKeychainMakesNoSecondKey(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fallback file is Linux only")
+	}
+	app, data := t.TempDir(), t.TempDir()
+	t.Setenv("RELAY_APP_DIR", app)
+	t.Setenv("XDG_DATA_HOME", data)
+	keyring.MockInit()
+	Reset()
+	t.Cleanup(func() { keyring.MockInit(); Reset() })
+	p := filepath.Join(app, "cache.json")
+	if err := WriteFile(p, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+
+	keyring.MockInitWithError(errors.New("The name org.freedesktop.secrets was not provided by any .service files"))
+	Reset()
+	if err := WriteFile(p, []byte("replaced")); err == nil {
+		t.Fatal("wrote with a second key")
+	}
+	if _, err := os.Stat(keychain.Path()); !os.IsNotExist(err) {
+		t.Fatal("a new key went to the fallback file")
+	}
+
+	// A machine with no keychain at all has nothing sealed yet: it starts.
+	t.Setenv("RELAY_APP_DIR", t.TempDir())
+	Reset()
+	if err := WriteFile(filepath.Join(os.Getenv("RELAY_APP_DIR"), "cache.json"), []byte("first")); err != nil {
+		t.Fatal(err)
 	}
 }

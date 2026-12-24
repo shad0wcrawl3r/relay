@@ -11,10 +11,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
 
+	"github.com/shad0wcrawl3r/relay/internal/config"
 	"github.com/shad0wcrawl3r/relay/internal/keychain"
 )
 
@@ -43,6 +46,11 @@ func dataKey() ([]byte, error) {
 		return key, nil
 	}
 	raw, err := keychain.Get(keyringService, keyringUser)
+	// With no keychain to ask, a sealed file means the key exists in it: a
+	// second key would replace what that one protects.
+	if errors.Is(err, keychain.ErrUnreachable) && sealedFiles(config.AppDir()) {
+		return nil, errors.New("vault: the system keychain can't be reached, and Relay's saved data needs the key in it. Start the keychain (Secret Service) and try again")
+	}
 	switch {
 	case err == nil:
 		k, derr := base64.StdEncoding.DecodeString(raw)
@@ -63,6 +71,32 @@ func dataKey() ([]byte, error) {
 		return nil, fmt.Errorf("vault: keychain unavailable: %w", err)
 	}
 	return key, nil
+}
+
+// sealedFiles reports whether dir holds anything the vault wrote. A folder
+// that can't be read counts as holding something.
+func sealedFiles(dir string) bool {
+	found := false
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		head := make([]byte, len(magic))
+		if _, err := io.ReadFull(f, head); err == nil && bytes.Equal(head, magic) {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found || (err != nil && !errors.Is(err, fs.ErrNotExist))
 }
 
 func aead() (cipher.AEAD, error) {

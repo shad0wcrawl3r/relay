@@ -32,6 +32,11 @@ import (
 // ErrNotFound is returned when there is no such secret.
 var ErrNotFound = keyring.ErrNotFound
 
+// ErrUnreachable: there's no keychain to ask and the fallback file doesn't
+// have the secret, so the keychain may still hold it. It is an ErrNotFound
+// too, for callers that only need to know there's nothing to use.
+var ErrUnreachable = fmt.Errorf("keychain unreachable: %w", ErrNotFound)
+
 // The OS keychain, swapped out in tests.
 var (
 	osGet    = keyring.Get
@@ -65,6 +70,9 @@ func Get(service, user string) (string, error) {
 	}
 	v, ok := secrets[key(service, user)]
 	if !ok {
+		if unavailable(err) {
+			return "", ErrUnreachable
+		}
 		return "", ErrNotFound
 	}
 	if !unavailable(err) {
