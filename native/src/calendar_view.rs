@@ -118,11 +118,12 @@ pub fn form_times(date: &str, start: &str, end_date: &str, end: &str, all_day: b
 pub fn form_fields(ev: &Value, tz: &TimeZone) -> (String, String, String, String) {
     let z = |k: &str| str_of(ev, k).parse::<Timestamp>().ok().map(|t| t.to_zoned(tz.clone()));
     let (Some(s), Some(e)) = (z("start"), z("end")) else { return Default::default() };
-    let end_day = if ev["allDay"] == true || (e.time() == civil::Time::midnight() && e.date() > s.date()) {
-        e.date().yesterday().ok().filter(|_| e.time() == civil::Time::midnight()).unwrap_or(e.date())
-    } else {
-        e.date()
-    };
+    // Only an all-day event's midnight end means the day before: a timed one
+    // is read back with its end time, so it needs the day it really ends.
+    let mut end_day = e.date();
+    if ev["allDay"] == true && e.time() == civil::Time::midnight() && end_day > s.date() {
+        end_day = end_day.yesterday().unwrap_or(end_day);
+    }
     (s.date().to_string(), s.strftime("%H:%M").to_string(), end_day.to_string(), e.strftime("%H:%M").to_string())
 }
 
@@ -673,6 +674,22 @@ mod tests {
         // An all-day event that ends at the next midnight ends the day before.
         let ev = json!({"start": "2026-12-24T00:00:00Z", "end": "2026-12-25T00:00:00Z", "allDay": true});
         assert_eq!(form_fields(&ev, &tz).2, "2026-12-24");
+    }
+
+    /// Opening an event and saving it unchanged must not move it.
+    #[test]
+    fn a_timed_event_ending_at_midnight_keeps_its_end() {
+        let tz = TimeZone::UTC;
+        for (start, end) in [
+            ("2026-12-01T10:00:00Z", "2026-12-04T00:00:00Z"),
+            ("2026-12-01T22:00:00Z", "2026-12-02T00:00:00Z"),
+            ("2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z"),
+        ] {
+            let ev = json!({"start": start, "end": end, "allDay": false});
+            let (date, from, end_date, to) = form_fields(&ev, &tz);
+            let (s, e) = form_times(&date, &from, &end_date, &to, false, &tz).unwrap();
+            assert_eq!((s.to_string(), e.to_string()), (start.into(), end.into()));
+        }
     }
 
     #[test]
